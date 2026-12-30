@@ -1,0 +1,12 @@
+node_modules/
+data/
+*.sqlite*
+.env*
+*.zip
+*.key
+*.pem
+connector-auth.json
+server.env
+admin-password
+seed-sales.mjs
+workspaces/
