@@ -1,0 +1,3 @@
+# StarClip 1.2
+Unified operations view: actual paid slots, working agents, concurrent workflow progress, server queue reasons and accessible filters, paginated bottlenecks and mobile controls. Four additional scoped public Aura handoffs: exact company verification, SEO inspection, website QA and public GitHub review. Single Target line, reviewed goal and target-matching evidence required. No automatic external writes, private account access, paid connector calls or code execution. Private owner-only skill documents and deployment archive are excluded from this public source branch.
+Private candidate test result: 235 Node regression checks, 8 MCP checks, 8 installer checks passed; four skipped. Visual browser and live VPS verification remain pending.

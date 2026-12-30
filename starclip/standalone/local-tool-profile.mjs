@@ -2,6 +2,7 @@
 // one predefined operation; this module only validates its proposal and never
 // touches files, contacts, networks, accounts, or the owner's state.
 import {createHash} from 'node:crypto';
+import {INTEGRATION_ROUTES,integrationRequest} from './integration-catalog.mjs';
 import {validateAuraToolArgs} from './aura-tool-handoff.mjs';
 const controls=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const text=(max,min=1,pattern)=>({type:'string',minLength:min,maxLength:max,...(pattern===undefined?{}:{pattern})});
@@ -22,6 +23,10 @@ const specs=[
  ['[LOCAL TOOL: CODE]','build_code','Prepare a private code artifact bundle for download and inspection only. One to eight flat HTML, CSS, JavaScript, JSON, Markdown or text files; never execute commands or code.',obj({title:text(160),files:array(obj({name:text(96,1,codeName),content:text(262144,0)}),1,8)})],
  ['[LOCAL TOOL: COPY]','write_copy','Prepare private plain-text copy for the reviewed deliverable. No publication, sending or external action.',obj({title:text(160),content:text(65536)})],
  ['[AURA TOOL: PUBLIC RESEARCH]','request_public_research','Request an owner-reviewed public business research task. Use public sources only; never pass secrets, private data, personal contact records or authenticated resources.',obj({query:text(500),goal:text(500)})],
+ ['[AURA TOOL: BUSINESS VERIFY]','request_business_verification','Verify the exact owner-reviewed registered company and publicly listed generic business contact. No contacting, guessing or personal data.',obj({companyNumber:text(8,8,companyNumber),companyName:text(160),goal:text(500)})],
+ ['[AURA TOOL: SEO AUDIT]','request_seo_audit','Request an evidence-backed public SEO inspection of exactly the reviewed HTTPS URL. No authenticated pages, paid calls, edits or promises.',obj({url:text(1500),goal:text(500)})],
+ ['[AURA TOOL: WEBSITE QA]','request_website_qa','Request public read-only website usability and accessibility inspection at exactly the reviewed HTTPS URL. No form submissions or state changes; report test limitations.',obj({url:text(1500),goal:text(500)})],
+ ['[AURA TOOL: GITHUB REVIEW]','request_github_review','Request read-only public GitHub repository inspection of exactly the owner-reviewed repository URL. Never inspect private data, execute code, or write, comment or open pull requests.',obj({url:text(1500),goal:text(500)})],
  ['[AURA TOOL: OUTREACH DRAFT]','request_outreach_draft','Prepare an owner-reviewable email draft for the exact verified company and public generic business inbox supplied in the reviewed brief. No send, external transmission, guessed contacts or commitments.',obj({companyName:text(160),companyNumber:text(8,8,companyNumber),recipient:text(254,3,emailPattern),contactSource:text(1400),subject:text(180),body:text(6000)})]
 ];
 export const LOCAL_TOOL_PROFILES=deepFreeze(specs.map(([marker,name,description,parameters])=>({marker,name,definition:{type:'function',function:{name,description,strict:true,parameters}},toolChoice:{type:'function',function:{name}}})));
@@ -112,6 +117,7 @@ function specialValid(name,args){
  if(name==='build_website')return noNewlines(args)&&!!(args.contact.phone.trim()||args.contact.email.trim())&&(args.about===''||!!args.about.trim());
  if(name==='build_code'){const size=args.files.reduce((n,f)=>n+utf8(f.content),0);return noNewlines(args.title)&&new Set(args.files.map(f=>f.name.toLowerCase())).size===args.files.length&&!args.files.some(f=>f.name.includes('..')||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(f.name)||['qa.json','manifest.json','receipt.json'].includes(f.name.toLowerCase()))&&size>0&&size<=256*1024}
  if(name==='write_copy')return noNewlines(args.title)&&utf8(args.content)<=64*1024;
+ if(Object.hasOwn(INTEGRATION_ROUTES,name)){validateAuraToolArgs('public_research',integrationRequest(name,args));return true;}
  if(name==='request_public_research'||name==='request_outreach_draft'){
   validateAuraToolArgs(name==='request_public_research'?'public_research':'outreach_draft',args);
   return true;

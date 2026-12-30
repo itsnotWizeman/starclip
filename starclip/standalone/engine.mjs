@@ -1,7 +1,8 @@
 import {listSkills,selectSkills,renderSkillContext,skillCatalogDigest} from './skill-catalog.mjs';
 import {localToolProfile,localToolFields,toolInvocationDigest} from './local-tool-profile.mjs';
 import {prepareCodeWorkbench,writeCodeWorkbench,verifyCodeWorkbench} from './code-workbench.mjs';
-import {createAuraToolRequest,completeAuraToolRequest,cancelAuraToolRequest} from './aura-tool-handoff.mjs';
+import {createAuraToolRequest,completeAuraToolRequest,cancelAuraToolRequest,validateAuraToolArgs} from './aura-tool-handoff.mjs';
+import {INTEGRATION_ROUTES,integrationRequest,reviewedIntegrationBrief} from './integration-catalog.mjs';
 import {createSalesPipeline} from './sales-pipeline.mjs';
 import {writeTextWorkbench,verifyTextWorkbench} from './text-workbench.mjs';
 import {prepareWebsiteWorkbench,writeWebsiteWorkbench,verifyWebsiteWorkbench} from './website-workbench.mjs';
@@ -98,7 +99,7 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
  state.schedules??=[];state.councils??=[];state.councilClientIds??={};state.projects??=[];state.workflows??=[];state.workflowClientIds??={};state.managedAgentClientIds??={};state.dispatchHeld??=false;state.business??=null;state.localWebsiteClientIds??={};state.stationLayout??=null;state.recoveryClientIds??={};state.paidConcurrency??=1;if(!Number.isInteger(state.paidConcurrency)||state.paidConcurrency<1||state.paidConcurrency>4)state.paidConcurrency=1;
  const mode=enabledRouter?'openrouter':enabledMock?'mock':enabledCodex?'codex':'disabled';
  const skillPolicyDigest=skillCatalogDigest();
- const fingerprint=a=>createHash('sha256').update(JSON.stringify(['tool-ops-1.1',skillPolicyDigest,a.skillIds??[],mode,runtimeBackend,useStarNet?state.paidConcurrency:1,a.id,a.harness,a.model,a.systemPrompt,a.name,a.role,a.description,...(a.memory?[a.memory]:[])])).digest('hex');
+ const fingerprint=a=>createHash('sha256').update(JSON.stringify(['tool-ops-1.2',skillPolicyDigest,a.skillIds??[],mode,runtimeBackend,useStarNet?state.paidConcurrency:1,a.id,a.harness,a.model,a.systemPrompt,a.name,a.role,a.description,...(a.memory?[a.memory]:[])])).digest('hex');
  const running=new Map();
  let closed=false,pumping=false,persistenceFault=false;
  const ts=()=>new Date(now()).toISOString();
@@ -161,6 +162,7 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
   const aura=tool.marker.startsWith('[AURA TOOL:');
   if(a.harness!=='openrouter'||sidecarText||t.kind!=='task'||t.councilId||wantsPublicWeb(t)||!t.description.trimStart().slice(tool.marker.length).trim())throw err('Tool tasks require an exact reviewed brief and direct OpenRouter task mode.',409);
   if(aura&&(t.projectId||t.dependsOn))throw err('Aura tool requests require an unassigned public brief with no private prerequisite.',409);
+  if(Object.hasOwn(INTEGRATION_ROUTES,tool.name)){try{validateAuraToolArgs('public_research',reviewedIntegrationBrief(tool.name,t.description))}catch{throw err('Provide one exact public target in a Target: line and a bounded goal before starting.',409)}}
   if(t.scheduleId&&tool.name!=='request_public_research')throw err('Only bounded public research requests may be recurring tool tasks.',409);
   guardPublicCredentials(t);return tool;
  }
@@ -193,7 +195,7 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
  }
  const safeTask=t=>{const {reserveMicros,unknownCharge,clientId,approvalFingerprint,recoveryReviewDigest,toolInvocation,toolClaim,...out}=t;return copy({...out,...(toolClaim?{toolClaim:{claimedAt:toolClaim.claimedAt,expiresAt:toolClaim.expiresAt}}:{}),workerActive:running.has(t.id),projectId:t.projectId??null,reservedMicros:reserveMicros??0,billingUncertain:!!unknownCharge,...(t.status==='queued'?{queueReason:queueReason(t)}:{})})};
  const safeAgent=a=>copy({...a,division:a.division??'',status:a.paused?'paused':Array.from(running.values()).some(r=>r.agentId===a.id)?'running':'idle'});
- function getState({forumSummary=false}={}){assertOpen();return {skills:listSkills({publicOnly:false}),business:state.business?copy(state.business):null,stationLayout:state.stationLayout?copy(state.stationLayout):null,instance:{version:'1.1.0',mode,runtimeBackend,paidConcurrency:useStarNet?state.paidConcurrency:1,paidConcurrencyMax:useStarNet?4:1,activePaid:Array.from(running.values()).filter(r=>r.harness==='openrouter').length,artifactTools:artifacts.snapshot(),modelProfiles:MODEL_PROFILES,skillsInstalled:listSkills({publicOnly:false}).length,publicWebResearch:enabledRouter&&!sidecarText,agentLimit:AGENT_LIMIT,dispatchHeld:state.dispatchHeld,modelEnabled:enabledRouter||enabledMock||enabledCodex,openrouterEnabled:enabledRouter,codexEnabled:enabledCodex,localTools:enabledRouter&&!sidecarText,auraToolRequests:enabledRouter&&!sidecarText,executionNote:'OpenRouter: text by default. Explicit public web research briefs can search public sources with capped tool use; no private account, file, shell, or outbound message access. Mock results are fixtures only.'},agents:state.agents.map(safeAgent),tasks:state.tasks.map(safeTask),budget:budget(),schedules:copy(state.schedules),councils:state.councils.map(safeCouncil),projects:copy(state.projects),forumThreads:forumSummary?forum.listSummaries():forum.list(),workflows:copy(state.workflows),logs:copy(state.logs)}}
+ function getState({forumSummary=false}={}){assertOpen();return {skills:listSkills({publicOnly:false}),business:state.business?copy(state.business):null,stationLayout:state.stationLayout?copy(state.stationLayout):null,instance:{version:'1.2.0',mode,runtimeBackend,paidConcurrency:useStarNet?state.paidConcurrency:1,paidConcurrencyMax:useStarNet?4:1,activePaid:Array.from(running.values()).filter(r=>r.harness==='openrouter').length,artifactTools:artifacts.snapshot(),modelProfiles:MODEL_PROFILES,skillsInstalled:listSkills({publicOnly:false}).length,publicWebResearch:enabledRouter&&!sidecarText,agentLimit:AGENT_LIMIT,dispatchHeld:state.dispatchHeld,modelEnabled:enabledRouter||enabledMock||enabledCodex,openrouterEnabled:enabledRouter,codexEnabled:enabledCodex,localTools:enabledRouter&&!sidecarText,auraToolRequests:enabledRouter&&!sidecarText,auraIntegrationRequests:enabledRouter&&!sidecarText,executionNote:'OpenRouter: text by default. Explicit public web research briefs can search public sources with capped tool use; no private account, file, shell, or outbound message access. Mock results are fixtures only.'},agents:state.agents.map(safeAgent),tasks:state.tasks.map(safeTask),budget:budget(),schedules:copy(state.schedules),councils:state.councils.map(safeCouncil),projects:copy(state.projects),forumThreads:forumSummary?forum.listSummaries():forum.list(),workflows:copy(state.workflows),logs:copy(state.logs)}}
  // Compact read-only station projection. No transcripts, prompts or results.
  function getFleet(){assertOpen();
   const totals={backlog:0,queued:0,running:0,needs_review:0,done:0,cancelled:0};
@@ -210,8 +212,8 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
    }
    byAgent.set(task.agentId,prev);
   }
-  return {instance:{version:'1.1.0',mode,runtimeBackend,dispatchHeld:state.dispatchHeld,
-      modelEnabled:enabledRouter||enabledMock||enabledCodex,publicWebResearch:enabledRouter&&!sidecarText,localTools:enabledRouter&&!sidecarText,auraToolRequests:enabledRouter&&!sidecarText,skillsInstalled:listSkills({publicOnly:false}).length,paidConcurrency:useStarNet?state.paidConcurrency:1},
+  return {instance:{version:'1.2.0',mode,runtimeBackend,dispatchHeld:state.dispatchHeld,
+      modelEnabled:enabledRouter||enabledMock||enabledCodex,publicWebResearch:enabledRouter&&!sidecarText,localTools:enabledRouter&&!sidecarText,auraToolRequests:enabledRouter&&!sidecarText,auraIntegrationRequests:enabledRouter&&!sidecarText,skillsInstalled:listSkills({publicOnly:false}).length,paidConcurrency:useStarNet?state.paidConcurrency:1},
     agents:state.agents.map(a=>({id:a.id,name:a.name,role:a.role,division:a.division??'',model:a.model,harness:a.harness,skillIds:a.skillIds??[],
      paused:!!a.paused,status:activeAgents.has(a.id)?'running':a.paused?'paused':'idle',...(byAgent.get(a.id)||{openCount:0,latestTask:null})})),
     stationLayout:state.stationLayout?copy(state.stationLayout):null,
@@ -372,11 +374,16 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
     const textDelivery=writeTextWorkbench({dataDir,task:candidate,confirmed:true});
     transition(t,'done',{...common,resultDisposition:'tool_verified',result:inv.args.content,textDelivery,toolReceipt:{...t.toolReceipt,status:'verified',artifactTaskId:t.id,sha256:textDelivery.sha256,verifiedAt:ts()}});break;
    }
+   case 'request_business_verification':
+   case 'request_seo_audit':
+   case 'request_website_qa':
+   case 'request_github_review':
    case 'request_public_research':
    case 'request_outreach_draft':{
     if(inv.name==='request_outreach_draft')outreachEligibility(inv.args);
-    const kind=inv.name==='request_public_research'?'public_research':'outreach_draft';
-    const toolRequest=createAuraToolRequest({taskId:t.id,kind,args:inv.args,now});
+    const kind=inv.name==='request_outreach_draft'?'outreach_draft':'public_research';
+    const args=Object.hasOwn(INTEGRATION_ROUTES,inv.name)?integrationRequest(inv.name,inv.args,t.description):inv.args;
+    const toolRequest=createAuraToolRequest({taskId:t.id,kind,args,now});
     transition(t,'needs_review',{...common,resultDisposition:'awaiting_tool',toolRequest,error:'Awaiting verified Aura tool completion; no external work has happened yet.',result:'Waiting for Aura to perform the approved '+kind+' tool request. No result or outreach is claimed.',toolReceipt:{...t.toolReceipt,status:'awaiting_tool',requestId:toolRequest.id}});break;
    }
    default:throw err('Unapproved tool operation.',409);
@@ -760,7 +767,7 @@ export async function createEngine({dataDir,env=process.env,fetchImpl=globalThis
  function scheduleBy(id){const s=state.schedules.find(s=>s.id===id);if(!s)throw err('Schedule not found',404);return s}
  function createSchedule({title,description,agentId,firstRunAt,intervalMinutes=null,maxRuns=1,confirmed}={}){
   assertOpen();if(confirmed!==true)throw err('Explicit owner confirmation is required');
-  title=textField(title,'schedule title',160,{required:true});description=textField(description,'schedule description',12000);validateToolMode({description},agentBy(agentId));
+  title=textField(title,'schedule title',160,{required:true});description=textField(description,'schedule description',12000);validateToolMode({description,kind:'task',scheduleId:'planning'},agentBy(agentId));
   if(typeof firstRunAt!=='string'||!Number.isFinite(Date.parse(firstRunAt))||Date.parse(firstRunAt)<Date.parse(ts())-1000)throw err('First run must be a valid current or future time');
   if(!Number.isSafeInteger(maxRuns)||maxRuns<1||maxRuns>10)throw err('Schedule run limit must be 1–10');
   if(maxRuns>1&&(!Number.isSafeInteger(intervalMinutes)||intervalMinutes<60||intervalMinutes>525600))throw err('Recurring interval must be 60–525600 minutes');

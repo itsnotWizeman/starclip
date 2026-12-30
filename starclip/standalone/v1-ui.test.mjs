@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const html=fs.readFileSync(new URL('./public/index.html',import.meta.url),'utf8');
 const js=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const opsCode=js.slice(js.indexOf('let opsPages='),js.indexOf("$('#ops-tool-queue').onclick"));
 const code=js.slice(js.indexOf('const TOOL_MODES='),js.indexOf('function updateControls(){'))+'\n'+js.slice(js.indexOf('function renderToolProof('),js.indexOf('function renderTaskDialog('))+'\n'+js.slice(js.indexOf('function groupFor('),js.indexOf('function renderBoard('))+'\n'+js.slice(js.indexOf('// Evidence-backed sales pipeline'),js.indexOf('const VIEW_LABELS='));
 function harn(extra={}){
- class Element{constructor(tag='',cls='',text=''){this.tagName=tag;this.className=cls;this.textContent=String(text);this.children=[];this.dataset={};this.open=false}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=[...x]}get childElementCount(){return this.children.length}close(){this.open=false}showModal(){this.open=true}focus(){}}
+ class Element{constructor(tag='',cls='',text=''){this.tagName=tag;this.className=cls;this.textContent=String(text);this.children=[];this.dataset={};this.open=false}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=[...x]}get childElementCount(){return this.children.length}setAttribute(k,v){this[k]=String(v)}querySelectorAll(q){const matches=[];const each=x=>{if(q==='details[open]'&&x.tagName==='details'&&x.open||q==='[data-ops-focus]'&&x.dataset?.opsFocus)matches.push(x);for(const c of x.children||[])each(c)};for(const c of this.children)each(c);return matches}querySelector(q){return this.querySelectorAll(q)[0]||null}close(){this.open=false}showModal(){this.open=true}focus(){}}
  const nodes=new Map(),$=s=>{if(!nodes.has(s))nodes.set(s,new Element('div'));return nodes.get(s)},el=(...a)=>new Element(...a);
  const records=[],writes=[],alerts=[],dialog=el('dialog');dialog.open=true;
  const state={instance:{publicWebResearch:true,localTools:true,auraToolRequests:true,paidConcurrency:3},tasks:[],agents:[{id:'a',harness:'openrouter',name:'Lead Scout',division:'Research',status:'idle'}],projects:[{id:'p',name:'Project'},{id:'archived',archived:true}],budget:{remainingMicros:10000000}};
@@ -76,4 +77,53 @@ test('fleet state counters are real agent-state filters and roster group heading
  assert.match(fleet,/fleetPage=0;fleetRefresh\(\)/);
  assert.match(fleet,/seatIndex=deck\?positions\.get\(a\.id\):i/);
  assert.match(fleet,/crew-division/);
+});
+
+function opsHarness(){
+ const h=harn({activeView:'overview',stale:false});vm.runInContext(opsCode,h.ctx);
+ h.ctx.$('#ops-queue-filter').value=h.ctx.$('#ops-workflow-filter').value='all';h.ctx.$('#ops-workflow-search').value='';return h
+}
+test('operations projection shows independent active workflows, verified slot counts and exact server queue reasons',()=>{
+ const {ctx}=opsHarness(),s=ctx.state;s.instance={activePaid:2,paidConcurrency:4,modelEnabled:true};s.agents=[{id:'a',name:'Scout',status:'running',harness:'openrouter'},{id:'b',name:'Verifier',status:'running',harness:'openrouter'},{id:'c',name:'Engineer',status:'idle',harness:'openrouter'}];s.budget={enabled:true,remainingMicros:1000000};
+ s.tasks=[{id:'first',agentId:'a',status:'running',workerActive:true,title:'Lead search'},{id:'second',agentId:'b',status:'running',workerActive:true,title:'Company verify'},{id:'next',agentId:'a',status:'queued',title:'Later step',dependsOn:'first',queueReason:'Waiting for prerequisite: Lead search (running)'},{id:'aura',agentId:'c',status:'needs_review',title:'Public SEO',resultDisposition:'awaiting_tool',toolRequest:{status:'pending'}},{id:'cancelled',agentId:'c',status:'cancelled',workerActive:true,title:'Stopped worker'}];
+ s.workflows=[{id:'wf1',title:'Research workflow',taskIds:['first','next']},{id:'wf2',title:'Verification workflow',taskIds:['second']},{id:'wf3',title:'SEO workflow',taskIds:['aura']}];
+ const parsed=ctx.deriveOperationsSnapshot(s);assert.equal(parsed.activePaid,2);assert.equal(parsed.paidSlots,4);assert.equal(parsed.workerCount,2);assert.equal(parsed.active.length,3);
+ assert.equal(parsed.chain.filter(x=>x.kind==='running').length,2);assert.equal(parsed.chain.find(x=>x.w.id==='wf3').kind,'waiting');
+ assert.equal(parsed.queue.find(x=>x.t.id==='next').reason,'Waiting for prerequisite: Lead search (running)');
+ ctx.renderOperations(true);assert.match(texts(ctx.$('#ops-metrics')),/2 \/ 4 Paid worker slots occupied/);assert.match(texts(ctx.$('#ops-active-list')),/Worker settling/);assert.match(texts(ctx.$('#ops-workflow-list')),/Research workflow/);assert.match(texts(ctx.$('#ops-workflow-list')),/Verification workflow/);assert.match(texts(ctx.$('#ops-queue-list')),/Awaiting Aura evidence/);
+});
+test('operations list filters and pages real workflows, does not count missing task as completed',()=>{
+ const {ctx}=opsHarness(),s=ctx.state;s.instance={modelEnabled:true};s.tasks=Array.from({length:11},(_,i)=>({id:'t'+i,title:'Mission '+i,agentId:'a',status:'done'}));
+ s.workflows=s.tasks.map((t,i)=>({id:'w'+i,title:'Workflow '+i,taskIds:[t.id]})).concat({id:'missing',title:'Missing mission workflow',taskIds:['missing-task']});
+ ctx.renderOperations(true);assert.match(texts(ctx.$('#ops-metrics')),/Unreported Paid worker slots occupied/);assert.match(texts(ctx.$('#ops-workflow-count')),/12 of 12 workflows/);assert.match(texts(ctx.$('#ops-workflow-list')),/mission records unavailable/);
+ ctx.$('#ops-workflow-filter').value='done';ctx.renderOperations(true);assert.match(texts(ctx.$('#ops-workflow-count')),/11 of 12 workflows/);assert.match(texts(ctx.$('#ops-workflow-pagination')),/Next/);
+ vm.runInContext('opsPages.workflow=1;renderOperations(true)',ctx);assert.match(texts(ctx.$('#ops-workflow-pagination')),/11–11 of 11/);
+ ctx.$('#ops-workflow-search').value='Workflow 10';ctx.renderOperations(true);assert.match(texts(ctx.$('#ops-workflow-count')),/1 of 12 workflows/);assert.match(texts(ctx.$('#ops-workflow-list')),/Workflow 10/);
+});
+test('integration capabilities require exact target, direct support and public scope; catalogue never implies an account is connected',()=>{
+ const {ctx}=opsHarness(),a=ctx.agentOf('a'),s=ctx.state;
+ const markers=['[AURA TOOL: BUSINESS VERIFY]','[AURA TOOL: SEO AUDIT]','[AURA TOOL: WEBSITE QA]','[AURA TOOL: GITHUB REVIEW]'];
+ s.instance.auraIntegrationRequests=true;
+ const targets=['12345678 Example Limited','https://example.org','https://example.org/booking','https://github.com/example/demo'];
+ markers.forEach((marker,i)=>{
+  const t={kind:'task',description:marker+'\nTarget: '+targets[i]+'\nRead only evidence.'};
+  assert.equal(ctx.toolMode(t),marker);assert.equal(ctx.taskCapabilityError(t,a),'');
+  assert.match(ctx.taskCapabilityError({...t,projectId:'p'},a),/Unassigned/);
+  assert.match(ctx.taskCapabilityError({...t,description:marker+'\nRead only evidence.'},a),/Target:/);
+  assert.match(ctx.taskCapabilityError({...t,description:t.description+'\nTarget: second'},a),/one Target:/);
+  s.instance.auraIntegrationRequests=false;assert.match(ctx.taskCapabilityError(t,a),/not available/);s.instance.auraIntegrationRequests=true;
+  assert.match(html,new RegExp('value="'+marker.replace(/[\[\]]/g,'\\$&')+'"'));
+ });
+ assert.match(ctx.taskCapabilityError({kind:'task',description:markers[1]+'\nTarget: https://example.org'},a),/1–500 characters/);
+ assert.match(ctx.taskCapabilityError({kind:'task',description:markers[1]+'\nTarget: https://example.org\nInspect https://other.org too.'},a),/extra URLs/);
+ assert.match(ctx.taskCapabilityError({kind:'task',description:markers[3]+'\nTarget: https://github.com/example/demo/issues/1\nInspect.'},a),/exact public repository/);
+ assert.match(ctx.taskCapabilityError({kind:'task',description:markers[1]+'\nTarget: https://example.org/?secret=true\nInspect.'},a),/exact public HTTPS/);
+ ctx.activeView='integrations';ctx.renderIntegrations();
+ const catalogue=texts(ctx.$('#integration-grid'));assert.match(catalogue,/Supported · pairing required/);assert.match(catalogue,/Private workspace accounts Not configured in StarClip/);assert.match(catalogue,/Connection not inferred/);
+});
+test('operations and integrations have semantic labels, keyboard access and mobile navigation links',()=>{
+ assert.match(html,/id="live-ops" aria-labelledby="live-ops-heading"/);assert.match(html,/id="ops-live-note"[^>]*role="status"/);
+ for(const label of ['ops-queue-heading','ops-workflows-heading','integrations-heading'])assert.match(html,new RegExp('aria-labelledby="'+label+'"'));
+ assert.match(html,/data-view-target="operations">Live operations/);assert.match(html,/data-view-target="integrations">Integrations/);
+ assert.match(html,/min-height:44px/);assert.match(html,/\.live-ops :focus-visible/);assert.match(opsCode,/p\.setAttribute\('aria-label',/);
 });

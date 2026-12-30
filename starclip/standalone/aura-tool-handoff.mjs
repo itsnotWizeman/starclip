@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {INTEGRATION_ROUTES,normalizePublicTarget} from './integration-catalog.mjs';
 
 // Pure validation and transition functions. There is no network, subprocess,
 // filesystem access, credential storage, mail send or authorization here.
@@ -80,8 +81,13 @@ function businessEmail(value,name){
 }
 function normalizeArgs(kind,args){
  if(kind==='public_research'){
-  fields(args,['query','goal'],'public research arguments');
-  return {query:publicQuery(args.query,'research query'),goal:publicQuery(args.goal,'research goal')};
+  fields(args,['query','goal','integration'],'public research arguments');
+  const query=publicQuery(args.query,'research query'),goal=publicQuery(args.goal,'research goal');
+  if(args.integration===undefined)return {query,goal};
+  const integration=args.integration;if(!Object.values(INTEGRATION_ROUTES).includes(integration))throw fail('Unsupported public integration route');
+  if(integration==='business_verification'){if(!/^\d{8} .{1,160}$/.test(query))throw fail('Exact registered business name and number required')}
+  else {try{if(normalizePublicTarget(query,integration)!==query)throw Error();publicUrl(query,'exact integration target',{httpsOnly:true})}catch{throw fail('Invalid exact integration target')}}
+  return {query,goal,integration};
  }
  if(kind==='outreach_draft'){
   fields(args,['companyNumber','companyName','recipient','contactSource','subject','body'],'outreach draft arguments');
@@ -129,6 +135,7 @@ function proofFor(r,result,at){
    if(seen.has(url))throw fail('Duplicate public source');seen.add(url);
    return {url,title:evidenceText(s.title,'source title',180),excerpt:evidenceText(s.excerpt,'source excerpt',1200,{optional:true,multiline:true})};
   });
+  if(r.args.integration){const route=r.args.integration,target=r.args.query;const matches=s=>{try{const u=new URL(s.url);if(route==='business_verification'){const number=target.slice(0,8);return u.protocol==='https:'&&u.hostname==='find-and-update.company-information.service.gov.uk'&&(u.pathname===`/company/${number}`||u.pathname.startsWith(`/company/${number}/`))}const exact=new URL(target);if(route==='github_review'){const base=exact.pathname.replace(/\/$/,'');return u.protocol==='https:'&&u.hostname==='github.com'&&(u.pathname.replace(/\/$/,'')===base||u.pathname.startsWith(base+'/'))}return u.href===exact.href}catch{return false}};if(!sources.some(matches))throw fail('Integration completion requires a cited source matching the exact reviewed target',409)}
   return {outcome:'completed',searchedAt:evidenceDate(result.searchedAt,'search date',r,at),sources,summary:evidenceText(result.summary,'bounded research report',4000,{multiline:true})};
  }
  fields(result,['outcome','draftReference','recipient','draftedAt'],'outreach draft evidence');

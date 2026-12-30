@@ -12,7 +12,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const HERE=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(crypto.scrypt);
 const safeId=/^[a-zA-Z0-9_-]{1,100}$/;
-const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.1.0';
+const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.2.0';
 function fail(statusCode,message){return Object.assign(new Error(message),{statusCode})}
 function token(){return crypto.randomBytes(32).toString('hex')}
 function equal(a,b){return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b))}

@@ -56,7 +56,7 @@ export function createStarClipConnector({engine,salesPipeline=null,publicOrigin,
   if(now()-windowStart>=60000){windowStart=now();requests=0}
   if(requests>=60||active>=4)return res.status(429).end();
   requests++;active++;res.once('close',()=>{active--});
-  const server=new McpServer({name:'starclip-private',version:'1.1.0'});
+  const server=new McpServer({name:'starclip-private',version:'1.2.0'});
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   const add=(name,description,inputSchema,handler,annotations)=>server.registerTool(name,{description,inputSchema,annotations},async args=>{
    try{const latestAuth=pair.authenticateNow(req.auth.token);const result=handler(args,latestAuth);return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result}}

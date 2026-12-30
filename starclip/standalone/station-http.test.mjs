@@ -18,7 +18,7 @@ test('station shell only serves explicit public HTML and scripts, with private f
   assert.match(page.headers.get('content-security-policy'),/script-src 'self'/);
   assert.match(page.headers.get('content-security-policy'),/connect-src 'self'/);
   assert.equal((await fetch(base+'/station/boot.js')).status,200);
-  const js=await fetch(base+'/station/vendor/world.js?v=1.1.0',{headers:{'Accept-Encoding':'gzip'}});assert.equal(js.status,200);assert.match(js.headers.get('cache-control'),/immutable/);assert.equal(js.headers.get('content-encoding'),'gzip');assert.equal(await js.text(),'const fakeWorld = true;');
+  const js=await fetch(base+'/station/vendor/world.js?v=1.2.0',{headers:{'Accept-Encoding':'gzip'}});assert.equal(js.status,200);assert.match(js.headers.get('cache-control'),/immutable/);assert.equal(js.headers.get('content-encoding'),'gzip');assert.equal(await js.text(),'const fakeWorld = true;');
   assert.equal((await fetch(base+'/station/vendor/world.js')).status,200);
   for(const uri of ['/station/secret.txt','/station/vendor/not-present.js','/station/%2e%2e/secret.txt','/station/vendor/../private.js'])assert.equal((await fetch(base+uri)).status,404);
   assert.equal((await fetch(base+'/api/fleet')).status,401);
