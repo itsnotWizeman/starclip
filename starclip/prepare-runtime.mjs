@@ -31,5 +31,7 @@ const bak=source+'.starclip-original';
 fs.writeFileSync(bak,original,{flag:'wx',mode:0o600});
 const tmp=source+'.starclip-next';
 fs.writeFileSync(tmp,patched,{flag:'wx',mode:0o644});
+// Root install uses umask 077; the staged code must remain readable by the service UID.
+fs.chmodSync(tmp,0o644);
 fs.renameSync(tmp,source);
 console.log('Authenticated headless gate applied; original sha256 '+crypto.createHash('sha256').update(original).digest('hex'));
