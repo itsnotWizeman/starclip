@@ -1,0 +1,3 @@
+# StarClip 1.1
+Scoped tool execution, private artifact generation, verified research and draft-only handoffs, and public advisory skill examples. The private owner's 41-skill catalogue, business records and deployment archive intentionally remain private. No automatic external sends, arbitrary agent shell execution or publishing. Runtime code is shared; the sanitized public source contains only the three public-safe skill examples.
+Tested private candidate: 225 Node regression passes, eight MCP passes and seven release checks (four environment-dependent skips). The deployed VPS and live provider still require verification.

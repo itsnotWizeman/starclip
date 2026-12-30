@@ -1,0 +1,2 @@
+# Business contact verification
+Confirm company number and status using an official source, trading locality and company-branded public inbox using a business-controlled page or reliable matching listing. Cross-check website presence rather than guessing. Keep the exact source links. Suppress sole traders, uncertain identities, opted-out records and previously contacted addresses until an owner records the next appropriate step. Never infer a personal email or send an external message.

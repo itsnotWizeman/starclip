@@ -9,7 +9,7 @@ test('private HTTP API: session, CSRF, safe task submission, body limits, no una
  await new Promise(ok=>srv.listen(0,'127.0.0.1',ok));let base='http://127.0.0.1:'+srv.address().port;
  const post=(p,b,extra={})=>fetch(base+p,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,...extra},body:JSON.stringify(b)});
  try{
-  let r=await fetch(base+'/api/health');assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'ok',version:'1.0.0'});
+  let r=await fetch(base+'/api/health');assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'ok',version:'1.1.0'});
   r=await fetch(base+'/');assert.equal(r.status,200);const html=await r.text();assert.match(html,/script nonce=/);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);
   r=await fetch(base+'/api/state');assert.equal(r.status,401);
   r=await post('/api/login',{password},{Origin:'https://evil.example'});assert.equal(r.status,403);

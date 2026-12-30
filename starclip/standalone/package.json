@@ -1,6 +1,6 @@
 {
   "name": "starclip-standalone",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Private single-owner agent control centre",
   "type": "module",

@@ -20,12 +20,12 @@ const distinct=(a,b)=>{if(a===b||a.startsWith(b+path.sep)||b.startsWith(a+path.s
 async function readSafe(p,max=MAX_FILE){
  const st=await fs.lstat(p);
  if(!st.isFile()||st.nlink!==1||st.size>max)fail('Non-regular, hardlinked or oversized file.');
- const fd=await fs.open(p,constants.O_RDONLY|constants.O_NOFOLLOW);
+ const fd=await fs.open(p,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
  try{
   const s=await fd.stat();
   if(s.ino!==st.ino||s.dev!==st.dev||s.size!==st.size)fail('File changed during backup.');
   const b=Buffer.alloc(s.size+1),{bytesRead}=await fd.read(b,0,b.length,0);
-  if(bytesRead!==s.size)fail('File changed during backup.');
+  if(bytesRead!==s.size||(await fd.stat()).mtimeMs!==s.mtimeMs)fail('File changed during backup.');
   return b.subarray(0,bytesRead);
  }finally{await fd.close()}
 }
@@ -63,14 +63,14 @@ const isHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const taskIdOk=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 // Accept only the fixed stored ZIP of the six known, verified text source files.
 // No decompression, execution, path extraction or arbitrary binary backup.
-function checkStoredZip(zip,sources){
- const end=zip.length-22,ok=(x)=>{if(!x)fail('Website ZIP structure/content mismatch.')};
+function checkStoredZip(zip,sources,names=siteSourceNames){
+ const end=zip.length-22,ok=(x)=>{if(!x)fail('Artifact ZIP structure/content mismatch.')};
  ok(end>=0&&zip.readUInt32LE(end)===0x06054b50);
- ok(zip.readUInt16LE(end+4)===0&&zip.readUInt16LE(end+6)===0&&zip.readUInt16LE(end+8)===siteSourceNames.length&&zip.readUInt16LE(end+10)===siteSourceNames.length&&zip.readUInt16LE(end+20)===0);
+ ok(zip.readUInt16LE(end+4)===0&&zip.readUInt16LE(end+6)===0&&zip.readUInt16LE(end+8)===names.length&&zip.readUInt16LE(end+10)===names.length&&zip.readUInt16LE(end+20)===0);
  const cp=zip.readUInt32LE(end+16),cs=zip.readUInt32LE(end+12);
  ok(cp+cs===end&&cp<=end);
  let local=0,central=cp;
- for(const n of siteSourceNames){
+ for(const n of names){
   const b=sources[n],name=Buffer.from(n);ok(Buffer.isBuffer(b)&&local+30+name.length+b.length<=cp&&central+46+name.length<=end);
   ok(zip.readUInt32LE(local)===0x04034b50&&zip.readUInt16LE(local+6)===0x800&&zip.readUInt16LE(local+8)===0&&zip.readUInt32LE(local+18)===b.length&&zip.readUInt32LE(local+22)===b.length&&zip.readUInt16LE(local+26)===name.length&&zip.readUInt16LE(local+28)===0);
   ok(zip.subarray(local+30,local+30+name.length).equals(name)&&zip.subarray(local+30+name.length,local+30+name.length+b.length).equals(b));
@@ -93,6 +93,31 @@ async function verifiedArtifactFiles(data,state){
    const bytes=await readSafe(resultPath,65536),receipt=await readSafe(receiptPath,4096);
    if(!isText(bytes)||!isText(receipt)||bytes.length!==textProof.bytes||sha(bytes)!==textProof.sha256||!bytes.equals(Buffer.from(task.result,'utf8'))||!receipt.equals(Buffer.from(JSON.stringify(textProof,null,2)+'\n')))fail('Text artifact receipt mismatch.');
    out.set(folder+'/deliverable.txt',sha(bytes));out.set(folder+'/receipt.json',sha(receipt));
+  }
+  const codeProof=task?.codeBundle;
+  if(codeProof&&task.status==='done'){
+   const names=codeProof.artifactPaths;
+   if(!taskIdOk(task.id)||codeProof.version!==1||codeProof.path!=='code-delivery/source.zip'||codeProof.publication!=='private-review-only'||codeProof.syntaxPassed!==true||codeProof.sourceExecuted!==false||codeProof.reviewRequired!==true||!isHash(codeProof.manifestSha256)||!isHash(codeProof.bundleSha256)||!Number.isSafeInteger(codeProof.bundleBytes)||codeProof.bundleBytes<1||codeProof.bundleBytes>524288||!Array.isArray(names)||names.length<4||names.length>11||new Set(names.map(x=>String(x).toLowerCase())).size!==names.length||!['code-delivery/source.zip','code-delivery/manifest.json','code-delivery/QA.json'].every(x=>names.includes(x)))fail('Invalid source artifact receipt.');
+   const base='workspaces/'+task.id+'/code-delivery',folder=path.join(data,base);
+   if(await fs.realpath(folder)!==folder)fail('Unsafe source workspace.');
+   const files={};let sourceBytes=0;
+   for(const rel of names){
+    if(typeof rel!=='string'||!/^code-delivery\/[A-Za-z0-9][A-Za-z0-9._-]{0,90}\.(?:html|css|js|json|md|txt|zip)$/.test(rel)||rel.includes('..'))fail('Invalid source artifact path.');
+    const n=rel.slice('code-delivery/'.length),p=path.join(folder,n);
+    if(await fs.realpath(p)!==p)fail('Unsafe source artifact file.');
+    if(!['source.zip','manifest.json','QA.json'].includes(n)&&(!safeComponent(n)||/\.zip$/i.test(n)||['qa.json','manifest.json','receipt.json'].includes(n.toLowerCase())))fail('Unsafe source artifact filename.');
+    const b=await readSafe(p,n==='source.zip'?524288:['manifest.json','QA.json'].includes(n)?65536:262144);
+    if(n!=='source.zip'&&!isText(b))fail('Unsafe source artifact text or possible secret.');
+    if(!['source.zip','manifest.json','QA.json'].includes(n))sourceBytes+=b.length;
+    files[n]=b;
+   }
+   if(!sourceBytes||sourceBytes>262144||Object.keys(files).length-3!==codeProof.fileCount)fail('Invalid source artifact size/count.');
+   if(sha(files['source.zip'])!==codeProof.bundleSha256||files['source.zip'].length!==codeProof.bundleBytes||sha(files['manifest.json'])!==codeProof.manifestSha256)fail('Source artifact receipt mismatch.');
+   const manifest=JSON.parse(files['manifest.json'].toString('utf8')),qa=JSON.parse(files['QA.json'].toString('utf8'));
+   const sourceFiles=Object.keys(files).filter(n=>!['source.zip','manifest.json','QA.json'].includes(n)).sort(),expected=sourceFiles.map(n=>({name:n,bytes:files[n].length,sha256:sha(files[n])}));
+   if(manifest.version!==1||manifest.kind!=='agent-private-source-bundle'||manifest.publication!=='private-review-only'||manifest.sourceExecuted!==false||manifest.networkRequests!==0||manifest.bundle!=='source.zip'||manifest.qaSha256!==sha(files['QA.json'])||JSON.stringify(expected)!==JSON.stringify(manifest.sourceFiles)||qa.syntaxPassed!==true||qa.sourceExecuted!==false||qa.reviewRequired!==true)fail('Source manifest or QA mismatch.');
+   checkStoredZip(files['source.zip'],files,Object.keys(files).filter(n=>n!=='source.zip').sort());
+   for(const [n,b] of Object.entries(files))out.set(base+'/'+n,sha(b));
   }
   const proof=task?.websiteBundle;
   if(!proof||task.status!=='done')continue;
@@ -149,8 +174,8 @@ export async function createBackup(dataDir,destination){
    if(total+st.size>MAX_TOTAL)fail('Backup exceeds size limit.');
    let b=await readSafe(p);
    if(/\.zip$/i.test(rel)&&!website.has(rel)){skip('unverified ZIP');return}
-   if(website.has(rel)&&website.get(rel)!==sha(b))fail('Website changed during backup.');
-   if(!['engine.sqlite','sales-pipeline.sqlite'].includes(rel)&&!isText(b)&&!(rel.endsWith('/website.zip')&&website.has(rel))){skip('binary or possible secret');return}
+   if(website.has(rel)&&website.get(rel)!==sha(b))fail('Verified artifact changed during backup.');
+   if(!['engine.sqlite','sales-pipeline.sqlite'].includes(rel)&&!isText(b)&&!(rel.endsWith('.zip')&&website.has(rel))){skip('binary or possible secret');return}
    await writeExclusive(path.join(backup,'data',rel),b);
    total+=b.length;files.push({path:rel,bytes:b.length,sha256:sha(b)});
   };
@@ -173,7 +198,7 @@ export async function createBackup(dataDir,destination){
   await walk('imported-resources');await walk('workspaces');
   await checkDb(path.join(backup,'data','engine.sqlite'));
   if(sales)await checkDb(path.join(backup,'data','sales-pipeline.sqlite'),'sales');
-  for(const rel of website.keys())if(!files.some(f=>f.path===rel))fail('Verified website was not fully copied.');
+  for(const rel of website.keys())if(!files.some(f=>f.path===rel))fail('Verified artifact was not fully copied.');
   const manifest={format:sales||website.size?'starclip-backup-v2':'starclip-backup-v1',createdAt:new Date().toISOString(),files,skipped,totalBytes:total};
   const bytes=Buffer.from(JSON.stringify(manifest,null,2)+'\n');
   await writeExclusive(path.join(backup,'manifest.json'),bytes);
@@ -200,13 +225,13 @@ export async function verifyBackup(backupDir){
   const b=await readSafe(p);
   if(b.length!==f.bytes||sha(b)!==f.sha256)fail('Backup checksum mismatch.');
   if(/\.zip$/i.test(f.path)&&!website.has(f.path))fail('Unverified ZIP in backup.');
-  if(!['engine.sqlite','sales-pipeline.sqlite'].includes(f.path)&&!isText(b)&&!(f.path.endsWith('/website.zip')&&website.has(f.path)&&website.get(f.path)===sha(b)))fail('Backup contains unsafe text or binary.');
+  if(!['engine.sqlite','sales-pipeline.sqlite'].includes(f.path)&&!isText(b)&&!(f.path.endsWith('.zip')&&website.has(f.path)&&website.get(f.path)===sha(b)))fail('Backup contains unsafe text or binary.');
   expected.add(f.path);total+=b.length;if(total>MAX_TOTAL)fail('Backup exceeds size limit.');
  }
  if(!expected.has('engine.sqlite')||total!==m.totalBytes)fail('Missing database or size mismatch.');
  if(m.format==='starclip-backup-v1'&&(expected.has('sales-pipeline.sqlite')||website.size))fail('Extended data requires backup v2.');
  if(expected.has('sales-pipeline.sqlite'))await checkDb(path.join(data,'sales-pipeline.sqlite'),'sales');
- for(const rel of website.keys())if(!expected.has(rel))fail('Incomplete verified website backup.');
+ for(const rel of website.keys())if(!expected.has(rel))fail('Incomplete verified artifact backup.');
  let count=0;
  async function walk(rel=''){
   const p=path.join(data,rel);

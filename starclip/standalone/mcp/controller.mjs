@@ -7,8 +7,8 @@ const stringOk=(x,max)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
 const pick=(o,keys)=>Object.fromEntries(keys.map(k=>[k,o[k]??null]));
 const scope=(auth,s)=>{if(!auth?.clientId||!auth.scopes?.includes(s))throw fail('Insufficient scope',403)};
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
-const taskView=t=>({...pick(t,['id','title','agentId','status','kind','priority','projectId','workflowId','dependsOn','createdAt','updatedAt','costMicros','reservedMicros','billingUncertain','queueReason','workerActive','proposedCouncilId','providerGenerationId','billingVerification','executionKind','webEvidence','websiteBundle','textDelivery','sourceTaskId','resultDisposition','runtimeRunId','supersededBy','recoveredFrom']),description:String(t.description??'').slice(0,12000),result:t.result===null?null:String(t.result??'').slice(0,12000),error:t.error===null?null:String(t.error??'').slice(0,500)});
-export const SCOPES=['starclip.read','starclip.draft','starclip.start','starclip.agents','starclip.workflows','starclip.sales','starclip.artifacts'];
+const taskView=t=>({...pick(t,['id','title','agentId','status','kind','priority','projectId','workflowId','dependsOn','createdAt','updatedAt','costMicros','reservedMicros','billingUncertain','queueReason','workerActive','proposedCouncilId','providerGenerationId','billingVerification','executionKind','webEvidence','websiteBundle','textDelivery','codeBundle','toolReceipt','sourceTaskId','resultDisposition','runtimeRunId','supersededBy','recoveredFrom']),description:String(t.description??'').slice(0,12000),result:t.result===null?null:String(t.result??'').slice(0,12000),error:t.error===null?null:String(t.error??'').slice(0,500)});
+export const SCOPES=['starclip.read','starclip.draft','starclip.start','starclip.agents','starclip.workflows','starclip.sales','starclip.artifacts','starclip.tools'];
 export function createRemoteController({engine,salesPipeline=null,now=Date.now,isPaired}){
  if(!engine||!isPaired)throw Error('Engine and pairing verifier required');
  const grants=new Map();
@@ -68,12 +68,12 @@ export function createRemoteController({engine,salesPipeline=null,now=Date.now,i
   // Synchronous engine operation checks provider, budget, hold and approval fingerprint. No direct provider path.
   return {task:taskView(engine.startTask(args.taskId)),ownerReviewConsumed:true};
  }
- const agentFields=['name','role','division','model','description','systemPrompt'];
- const viewAgent=a=>pick(a,['id','name','role','division','model','harness','paused','status']);
+ const agentFields=['name','role','division','model','description','systemPrompt','skillIds'];
+ const viewAgent=a=>pick(a,['id','name','role','division','model','harness','paused','status','skillIds']);
  const optionalText=(v,max)=>v===undefined||(typeof v==='string'&&v.length<=max);
- const cleanAgentData=args=>Object.fromEntries(agentFields.filter(k=>args[k]!==undefined).map(k=>[k,args[k].trim()]));
+ const cleanAgentData=args=>Object.fromEntries(agentFields.filter(k=>args[k]!==undefined).map(k=>[k,k==='skillIds'?args[k]:args[k].trim()]));
  const validateProfile=args=>{
-  if(!optionalText(args.name,80)||!optionalText(args.role,100)||!optionalText(args.division,60)||!optionalText(args.description,2000)||!optionalText(args.systemPrompt,4000)||(args.model!==undefined&&!modelProfile(args.model)))throw fail('Invalid agent profile or unsupported model');
+  if(!optionalText(args.name,80)||!optionalText(args.role,100)||!optionalText(args.division,60)||!optionalText(args.description,2000)||!optionalText(args.systemPrompt,4000)||(args.model!==undefined&&!modelProfile(args.model))||(args.skillIds!==undefined&&(!Array.isArray(args.skillIds)||args.skillIds.length>6||args.skillIds.some(x=>!idOk(x)))))throw fail('Invalid agent profile or unsupported model');
  };
  function createAgent(args,auth){
   checkedScope(auth,'starclip.agents');
@@ -166,5 +166,20 @@ export function createRemoteController({engine,salesPipeline=null,now=Date.now,i
   checkedScope(auth,'starclip.artifacts');if(!exact(args,['taskId','confirmed'])||!idOk(args.taskId)||args.confirmed!==true)throw fail('Confirm the exact private text deliverable',403);
   return {task:taskView(engine.exportTextDelivery(args.taskId,{confirmed:true})),externalAction:false,spend:false};
  }
- return {salesList,salesCreate,salesTransition,websiteBuild,textExport,fleet,status,draft,start,createAgent,updateAgent,pauseAgent,workflowDraft,listWorkflows,councilDraft,listCouncils,listTasks,prepareReview:review,grantReviewedTask,revokeAll};
+
+ function toolRequests(args,auth){
+  checkedScope(auth,'starclip.tools');if(!exact(args,[]))throw fail('Invalid tool request query');return engine.listToolRequests();
+ }
+ function claimTool(args,auth){
+  checkedScope(auth,'starclip.tools');if(!exact(args,['requestId','expectedDigest'])||!idOk(args.requestId))throw fail('Invalid exact tool claim');
+  return engine.claimToolRequest(args.requestId,{expectedDigest:args.expectedDigest,actor:auth.clientId});
+ }
+ function completeTool(args,auth){
+  checkedScope(auth,'starclip.tools');if(!exact(args,['requestId','expectedDigest','claimId','result'])||!idOk(args.requestId)||!idOk(args.claimId))throw fail('Invalid exact tool completion');
+  return {task:taskView(engine.completeToolRequest(args.requestId,{expectedDigest:args.expectedDigest,claimId:args.claimId,result:args.result,actor:auth.clientId})),externalSend:false};
+ }
+ function skillsList(args,auth){
+  checkedScope(auth,'starclip.agents');if(!exact(args,[]))throw fail('Invalid skill list query');return {skills:engine.listSkills({publicOnly:false})};
+ }
+ return {toolRequests,claimTool,completeTool,skillsList,salesList,salesCreate,salesTransition,websiteBuild,textExport,fleet,status,draft,start,createAgent,updateAgent,pauseAgent,workflowDraft,listWorkflows,councilDraft,listCouncils,listTasks,prepareReview:review,grantReviewedTask,revokeAll};
 }

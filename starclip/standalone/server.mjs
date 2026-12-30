@@ -1,3 +1,4 @@
+import {verifyCodeWorkbench,readVerifiedCodeArtifact} from './code-workbench.mjs';
 import {verifyTextWorkbench,readVerifiedTextArtifact,TEXT_WORKBENCH_FILE_NAMES} from './text-workbench.mjs';
 import {createSalesPipeline} from './sales-pipeline.mjs';
 import {prepareWebsiteWorkbench,verifyWebsiteWorkbench,readVerifiedWebsiteArtifact,WEB_WORKBENCH_FILE_NAMES} from './website-workbench.mjs';
@@ -11,7 +12,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const HERE=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(crypto.scrypt);
 const safeId=/^[a-zA-Z0-9_-]{1,100}$/;
-const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.0.0';
+const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.1.0';
 function fail(statusCode,message){return Object.assign(new Error(message),{statusCode})}
 function token(){return crypto.randomBytes(32).toString('hex')}
 function equal(a,b){return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b))}
@@ -76,7 +77,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
  const projectKeys=['name','description','knowledge'];
  const scheduleKeys=['title','description','agentId','firstRunAt','intervalMinutes','maxRuns','confirmed'];
  const councilKeys=['title','description','agentAId','agentBId','rounds','summarizerId','clientId','confirmed','dispatch','projectId'];
- const agentKeys=['name','role','description','model','harness','systemPrompt','memory','division'];
+ const agentKeys=['name','role','description','model','harness','systemPrompt','memory','division','skillIds'];
  const server=http.createServer(async(req,res)=>{
   headers(res);res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   try{
@@ -127,8 +128,8 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
     const expected=req.headers['x-starclip-revision'];
     const scopedCancel=/^\/api\/tasks\/[a-zA-Z0-9_-]{1,100}\/cancel$/.test(p)&&Object.hasOwn(requestBody,'reviewDigest');
     const scopedWorkflow=/^\/api\/(workflows|councils)\/[a-zA-Z0-9_-]{1,100}\/start$/.test(p);
-    const scopedCharge=/^\/api\/tasks\/[a-zA-Z0-9_-]{1,100}\/(verify-charge|recover-step|website-proposal)$/.test(p);
-    const scopedBusiness=p==='/api/tasks/batch-start'||p==='/api/sales'||/^\/api\/sales\/[a-f0-9-]{36}\/update$/i.test(p);
+    const scopedCharge=/^\/api\/tasks\/[a-zA-Z0-9_-]{1,100}\/(verify-charge|recover-step|website-proposal|tool-resume)$/.test(p);
+    const scopedBusiness=/^\/api\/tool-requests\/[a-f0-9-]{36}\/(claim|complete)$/i.test(p)||p==='/api/tasks/batch-start'||p==='/api/sales'||/^\/api\/sales\/[a-f0-9-]{36}\/update$/i.test(p);
     if(expected!==undefined&&p!=='/api/logout'&&!scopedCancel&&!scopedWorkflow&&!scopedCharge&&!scopedBusiness){
      if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected))throw fail(400,'Invalid reviewed revision');
      if(stateRevision(engine.getState({forumSummary:req.headers['x-starclip-forum-summary']==='1'}))!==expected)throw fail(409,'State changed since review. Refresh and review again; nothing was submitted.');
@@ -139,7 +140,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
     if(!connectorLocal)throw fail(404,'Aura connection disabled');
     if(req.method==='GET'&&p==='/api/connector/review')return send(res,200,connectorLocal.prepareReview(url.searchParams.get('taskId')));
     if(req.method==='POST'&&p==='/api/connector/pair'){
-     const scopes=requestBody.scopes;if(!Array.isArray(scopes)||!scopes.length||scopes.length>7||new Set(scopes).size!==scopes.length||scopes.some(s=>!['starclip.read','starclip.draft','starclip.start','starclip.agents','starclip.workflows','starclip.sales','starclip.artifacts'].includes(s)))throw fail(400,'Invalid connector scopes');
+     const scopes=requestBody.scopes;if(!Array.isArray(scopes)||!scopes.length||scopes.length>8||new Set(scopes).size!==scopes.length||scopes.some(s=>!['starclip.read','starclip.draft','starclip.start','starclip.agents','starclip.workflows','starclip.sales','starclip.artifacts','starclip.tools'].includes(s)))throw fail(400,'Invalid connector scopes');
      return send(res,200,connectorLocal.issuePairing({scopes}));
     }
     if(req.method==='POST'&&p==='/api/connector/grant'){
@@ -182,6 +183,14 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
    if(req.method==='POST'&&p==='/api/isolation/probe'){if(typeof engine.probeArtifactTools!=='function')throw fail(404,'Artifact tools unavailable');return send(res,200,await engine.probeArtifactTools(select(requestBody,['confirmed'])));}
    if(req.method==='POST'&&p==='/api/dispatch-limit'){if(typeof engine.setPaidConcurrency!=='function')throw fail(404,'Dispatch limit not available');return send(res,200,await engine.setPaidConcurrency(select(requestBody,['limit','confirmed'])));}
    if(req.method==='POST'&&p==='/api/station/layout')return send(res,200,{layout:await engine.configureStation(select(requestBody,['action','confirmed','agentId','roomId','seat','deckId','title','division','role']))});
+   if(req.method==='GET'&&p==='/api/tool-requests')return send(res,200,engine.listToolRequests());
+   const toolPath=p.match(/^\/api\/tool-requests\/([a-f0-9-]{36})\/(claim|complete)$/i);
+   if(req.method==='POST'&&toolPath){
+    if(requestBody.confirmed!==true)throw fail(400,'Explicit owner confirmation is required.');
+    if(toolPath[2]==='claim')return send(res,200,engine.claimToolRequest(toolPath[1],{expectedDigest:requestBody.expectedDigest,actor:'owner'}));
+    return send(res,200,{task:engine.completeToolRequest(toolPath[1],{...select(requestBody,['expectedDigest','claimId','result']),actor:'owner'})});
+   }
+   if(req.method==='GET'&&p==='/api/skills')return send(res,200,{skills:engine.listSkills({publicOnly:false})});
    if(req.method==='GET'&&p==='/api/sales'){
     const offset=Number(url.searchParams.get('offset')??0),limit=Number(url.searchParams.get('limit')??100);
     return send(res,200,getSales().list({offset,limit}));
@@ -267,7 +276,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
     return send(res,200,{schedule:await engine.pauseSchedule(sm[1],{paused:body.paused})})
    }
    if(req.method==='POST'&&p==='/api/agents'){const body=requestBody;return send(res,201,{agent:await engine.createAgent(select(body,agentKeys))})}
-   let m=p.match(/^\/api\/tasks\/([a-zA-Z0-9_-]{1,100})(?:\/(start|cancel|cancel-review|resolve-cost|verify-charge|receipt|artifact|artifacts|download|edit|recover|recover-step-review|recover-step|website-qa|website-proposal|text-delivery))?$/);
+   let m=p.match(/^\/api\/tasks\/([a-zA-Z0-9_-]{1,100})(?:\/(start|cancel|cancel-review|resolve-cost|verify-charge|receipt|artifact|artifacts|download|edit|recover|recover-step-review|recover-step|website-qa|website-proposal|text-delivery|tool-resume-review|tool-resume))?$/);
    if(m){const [,taskId,action]=m;
     if(req.method==='GET'&&!action){const task=await engine.getTask(taskId);if(!task)throw fail(404,'Task not found');return send(res,200,{task})}
     if(req.method==='GET'&&action==='cancel-review'){
@@ -309,6 +318,8 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
      const task=await engine.getTask(taskId);if(!task||task.status!=='done'||!task.websiteBundle)throw fail(404,'No verified website workbench receipt.');
      return send(res,200,{proof:verifyWebsiteWorkbench({dataDir,taskId,expected:task.websiteBundle})});
     }
+    if(req.method==='GET'&&action==='tool-resume-review')return send(res,200,engine.previewToolResume(taskId));
+    if(req.method==='POST'&&action==='tool-resume')return send(res,200,{task:engine.resumeTool(taskId,select(requestBody,['confirmed','reviewDigest']))});
     if(req.method==='POST'&&action==='text-delivery')return send(res,201,{task:await engine.exportTextDelivery(taskId,select(requestBody,['confirmed']))});
     if(req.method==='GET'&&['artifacts','download'].includes(action)){
      if(!/^[a-f0-9-]{36}$/i.test(taskId))throw fail(404,'Task not found');const task=await engine.getTask(taskId);if(!task)throw fail(404,'Task not found');if(task.status!=='done')throw fail(409,'Only verified completed task artifacts are downloadable; inspect interrupted work locally.');
@@ -321,6 +332,13 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
       const artifact=readVerifiedWebsiteArtifact({dataDir,taskId,expected:task.websiteBundle,filename:url.searchParams.get('path')});
       res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment; filename="'+artifact.name+'"');res.setHeader('Content-Length',String(artifact.bytes.length));return res.end(artifact.bytes);
      }
+     const codePath=p=>p==='code-delivery'||p?.startsWith('code-delivery/');
+     if(action==='artifacts'&&task.codeBundle)verifyCodeWorkbench({dataDir,taskId,expected:task.codeBundle});
+     if(action==='download'&&codePath(url.searchParams.get('path'))){
+      if(!task.codeBundle)throw fail(404,'No verified code bundle receipt');
+      const f=readVerifiedCodeArtifact({dataDir,taskId,expected:task.codeBundle,filename:url.searchParams.get('path')});
+      res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment; filename="'+path.basename(f.name)+'"');res.setHeader('Content-Length',String(f.bytes.length));return res.end(f.bytes);
+     }
      const textPath=p=>p==='text-delivery'||p?.startsWith('text-delivery/');
      if(action==='artifacts'&&task.textDelivery)verifyTextWorkbench({dataDir,task,expected:task.textDelivery});
      if(action==='download'&&textPath(url.searchParams.get('path'))){
@@ -330,7 +348,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
      }
      const verified=task.artifactDelivery?.status==='verified'?task.artifactDelivery:null;
      const isolated=p=>p==='isolated-artifacts'||p?.startsWith('isolated-artifacts/');
-     if(action==='artifacts')return send(res,200,{files:(await listFiles(root)).filter(f=>(!isolated(f.path)||f.path===verified?.path)&&(!textPath(f.path)||!!task.textDelivery&&TEXT_WORKBENCH_FILE_NAMES.includes(f.path)))});
+     if(action==='artifacts')return send(res,200,{files:(await listFiles(root)).filter(f=>(!isolated(f.path)||f.path===verified?.path)&&(!textPath(f.path)||!!task.textDelivery&&TEXT_WORKBENCH_FILE_NAMES.includes(f.path))&&(!codePath(f.path)||!!task.codeBundle&&task.codeBundle.artifactPaths.includes(f.path)))});
      const relative=url.searchParams.get('path');if(isolated(relative)&&relative!==verified?.path)throw fail(404,'Artifact has no verified delivery receipt');
      return await downloadFile(root,relative,res,isolated(relative)?verified:null);
     }
@@ -376,8 +394,8 @@ async function main(){
  const info=await lstat(passwordFile);if(!info.isFile()||info.isSymbolicLink()||(info.mode&0o037)!==0||info.size>2048)throw Error('Password verifier must be private (0600 or 0640), regular and small');
  const passwordRecord=JSON.parse(await readFile(passwordFile,'utf8'));
  await mkdir(dataDir,{recursive:true,mode:0o700});
- const {createEngine}=await import('./engine.mjs');const engine=await createEngine({dataDir,env});
  const salesPipeline=createSalesPipeline({dataDir});
+ const {createEngine}=await import('./engine.mjs');const engine=await createEngine({dataDir,env,salesPipeline});
  let connectorServer=null,connectorLocal=null,server=null;
  try{
  if(env.STARCLIP_MCP_ENABLED==='1'){

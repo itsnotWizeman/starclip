@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "id": "public-lead-research",
+      "title": "Public lead research",
+      "description": "Find evidence-backed eligible business prospects.",
+      "roles": [
+        "lead scout",
+        "research",
+        "prospect verifier"
+      ],
+      "keywords": [
+        "prospect",
+        "lead",
+        "website"
+      ],
+      "visibility": "public",
+      "file": "public-lead-research.md",
+      "sha256": "c4e1cf83477581c74102ee26eeded956fb8a1827679b1aaad7afa2e63574871b"
+    },
+    {
+      "id": "market-channel-research",
+      "title": "Market channel research",
+      "description": "Rank customer acquisition methods by real intent and evidence.",
+      "roles": [
+        "market intelligence",
+        "research",
+        "analyst"
+      ],
+      "keywords": [
+        "market",
+        "channel",
+        "sales",
+        "research"
+      ],
+      "visibility": "public",
+      "file": "market-channel-research.md",
+      "sha256": "282186932a45a04927592c9efb741fae6bd73164380d701d15c2098efbe6abeb"
+    },
+    {
+      "id": "business-contact-verification",
+      "title": "Business contact verification",
+      "description": "Require company match and published contact evidence.",
+      "roles": [
+        "prospect verifier",
+        "lead scout"
+      ],
+      "keywords": [
+        "verify",
+        "contact",
+        "company"
+      ],
+      "visibility": "public",
+      "file": "business-contact-verification.md",
+      "sha256": "89c00eed2e208afb7967ca3ba348b4314fc1099535d399ae6f2f37ea33adf02b"
+    }
+  ]
+}

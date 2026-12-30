@@ -1,0 +1,2 @@
+# Market channel research
+Compare public buyer-intent channels, relevant local groups, directory listings and lawful referral opportunities. Look for current dated evidence and clear eligibility. Rank each by signal strength, effort, cost and likely time to first useful response. Suggest one measurable low-cost experiment with a stop condition; distinguish hypotheses from measured conversion data. No scraping private groups, joining accounts or messaging without approval.
