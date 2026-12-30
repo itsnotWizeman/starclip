@@ -30,7 +30,7 @@ export async function runDirectText({payload,apiKey,workspaceDir,signal,fetchImp
   }
  }catch{throw Error('Prior provider receipt exists or cannot be verified; preserve unresolved billing and never resubmit this mission')}
 
- let sent=false,providerStatus=null,generationId=null,reportedUsd=null,success=false,reason=null,providerCompleted=false,receiptStarted=false,webEvidence=null,webSearchRequests=null,toolProof=null;
+ let sent=false,providerStatus=null,generationId=null,reportedUsd=null,success=false,reason=null,providerCompleted=false,receiptStarted=false,webEvidence=null,webSearchRequests=null,toolProof=null,providerUsage=null;
  async function durableWrite(dest,record,exclusive=false){const tmp=dest+'.'+randomUUID()+'.next';let fd;try{fd=await fs.open(tmp,'wx',0o600);await fd.writeFile(JSON.stringify(record,null,2)+'\n');await fd.sync();await fd.close();fd=null;if(exclusive){await fs.link(tmp,dest);await fs.unlink(tmp)}else await fs.rename(tmp,dest);const root=await fs.open(workspaceDir,'r');try{await root.sync()}finally{await root.close()}}finally{await fd?.close();await fs.unlink(tmp).catch(()=>{})}}
  const admission=()=>({backend:'openrouter-direct',model:payload.model,requestHash,generationId,at:new Date().toISOString()});
  try{
@@ -46,7 +46,7 @@ export async function runDirectText({payload,apiKey,workspaceDir,signal,fetchImp
   if(genId(json?.id)){if(generationId&&generationId!==json.id)throw Error('Provider generation conflict');if(!generationId){generationId=json.id;await durableWrite(admissionPath,admission())}}
   const cost=json?.usage?.cost;
   if(typeof cost!=='number'||!Number.isFinite(cost)||cost<0||!Number.isSafeInteger(Math.ceil(cost*1_000_000)))throw Error('Provider charge missing');
-  reportedUsd=cost;providerCompleted=true;
+  reportedUsd=cost;providerCompleted=true;const input=json?.usage?.prompt_tokens,output=json?.usage?.completion_tokens;if(Number.isSafeInteger(input)&&input>=0&&input<=10000000&&Number.isSafeInteger(output)&&output>=0&&output<=10000000)providerUsage={inputTokens:input,outputTokens:output};
   const choice=json?.choices?.[0],text=choice?.message?.content;
   reason=typeof choice?.finish_reason==='string'?choice.finish_reason.slice(0,80):null;
   if(publicWeb){const count=json?.usage?.server_tool_use_details?.web_search_requests;webSearchRequests=Number.isSafeInteger(count)&&count>=0?count:null;webEvidence=webProof(json);}
@@ -54,19 +54,19 @@ export async function runDirectText({payload,apiKey,workspaceDir,signal,fetchImp
   // proposal with an authenticated generation. Only the engine may execute it.
   if(localTool){
    const invocation=!json?.error&&Array.isArray(json?.choices)&&json.choices.length===1&&genId(generationId)&&!signal.aborted?validateToolInvocation(choice,localTool,{apiKey}):null;
-   if(!invocation)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:'local-tool-invalid'};
+   if(!invocation)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,...(providerUsage?{providerUsage}:{}),executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:'local-tool-invalid'};
    toolProof={name:invocation.name,digest:toolInvocationDigest(invocation)};
-   success=true;return {toolInvocation:invocation,toolInvocationDigest:toolProof.digest,costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,executionKind:'openrouter-direct'};
+   success=true;return {toolInvocation:invocation,toolInvocationDigest:toolProof.digest,costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,...(providerUsage?{providerUsage}:{}),executionKind:'openrouter-direct'};
   }
   // Empty content, tool request or truncated/filtered result is not a successful
   // mission. The cost is known regardless; return review with no invented text.
-  if(json?.error||choice?.error||!Array.isArray(json?.choices)||json.choices.length!==1||typeof text!=='string'||!text.trim()||choice.message?.role!=='assistant'||choice.message?.tool_calls?.length||choice.message?.function_call||choice.message?.refusal||reason!=='stop'||signal.aborted)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:reason};
-  if(publicWeb&&!webEvidence)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:'web-proof-missing'};
-  success=true;return {text,...(webEvidence?{webEvidence}:{}),costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,executionKind:'openrouter-direct'};
+  if(json?.error||choice?.error||!Array.isArray(json?.choices)||json.choices.length!==1||typeof text!=='string'||!text.trim()||choice.message?.role!=='assistant'||choice.message?.tool_calls?.length||choice.message?.function_call||choice.message?.refusal||reason!=='stop'||signal.aborted)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,...(providerUsage?{providerUsage}:{}),executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:reason};
+  if(publicWeb&&!webEvidence)return {text:'',costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,...(providerUsage?{providerUsage}:{}),executionKind:'openrouter-direct',billingKnownReview:true,reviewReason:'web-proof-missing'};
+  success=true;return {text,...(webEvidence?{webEvidence}:{}),costMicros:Math.ceil(cost*1_000_000),providerGenerationId:generationId,...(providerUsage?{providerUsage}:{}),executionKind:'openrouter-direct'};
  }catch(e){
   if(!sent)throw noSubmission('Direct runtime did not submit a provider request');
   throw Error('Direct provider result or usage uncertain; never automatically retry');
  }finally{
-  if(receiptStarted)try{await durableWrite(finalPath,{backend:'openrouter-direct',model:payload.model,success,submitted:sent,providerCompleted,providerStatus,reason,reportedUsd,generationId,requestHash,...(publicWeb?{webSearchRequests,webSourceCount:webEvidence?.sources.length??0}:{}),...(localTool?{toolActionExecuted:false,...(toolProof?{toolInvocation:toolProof}:{})}:{}),at:new Date().toISOString()},true)}catch(e){if(!sent)throw noSubmission('No provider request submitted; final receipt storage unavailable');throw e}
+  if(receiptStarted)try{await durableWrite(finalPath,{backend:'openrouter-direct',model:payload.model,success,submitted:sent,providerCompleted,providerStatus,reason,reportedUsd,generationId,requestHash,...(providerUsage?{providerUsage}:{}),...(publicWeb?{webSearchRequests,webSourceCount:webEvidence?.sources.length??0}:{}),...(localTool?{toolActionExecuted:false,...(toolProof?{toolInvocation:toolProof}:{})}:{}),at:new Date().toISOString()},true)}catch(e){if(!sent)throw noSubmission('No provider request submitted; final receipt storage unavailable');throw e}
  }
 }

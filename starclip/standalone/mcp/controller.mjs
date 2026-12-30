@@ -7,7 +7,10 @@ const stringOk=(x,max)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
 const pick=(o,keys)=>Object.fromEntries(keys.map(k=>[k,o[k]??null]));
 const scope=(auth,s)=>{if(!auth?.clientId||!auth.scopes?.includes(s))throw fail('Insufficient scope',403)};
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
-const taskView=t=>({...pick(t,['id','title','agentId','status','kind','priority','projectId','workflowId','dependsOn','createdAt','updatedAt','costMicros','reservedMicros','billingUncertain','queueReason','workerActive','proposedCouncilId','providerGenerationId','billingVerification','executionKind','webEvidence','websiteBundle','textDelivery','codeBundle','toolReceipt','sourceTaskId','resultDisposition','runtimeRunId','supersededBy','recoveredFrom']),description:String(t.description??'').slice(0,12000),result:t.result===null?null:String(t.result??'').slice(0,12000),error:t.error===null?null:String(t.error??'').slice(0,500)});
+const taskView=t=>({...pick(t,['id','title','agentId','status','kind','priority','projectId','workflowId','dependsOn','dependsOnIds','stepKey','when','join','branchSkipped','deadlineAt','createdAt','updatedAt','costMicros','reservedMicros','billingUncertain','queueReason','workerActive','proposedCouncilId','providerGenerationId','billingVerification','executionKind','webEvidence','websiteBundle','textDelivery','codeBundle','toolReceipt','sourceTaskId','resultDisposition','runtimeRunId','supersededBy','recoveredFrom']),description:String(t.description??'').slice(0,12000),result:t.result===null?null:String(t.result??'').slice(0,12000),error:t.error===null?null:String(t.error??'').slice(0,500)});
+// Owner-only workflow extensions (e.g. independent-panel brief/digest) are not
+// part of the remote read surface. Keep the previously exposed graph metadata.
+const workflowView=w=>({...pick(w,['id','title','projectId','taskIds','createdAt']),...(w.graph===true?{graph:true,graphSteps:(w.graphSteps??[]).map(s=>({key:s.key,taskId:s.taskId,dependsOn:s.dependsOn,when:s.when?pick(s.when,['step','status']):null,join:s.join}))}:{})});
 export const SCOPES=['starclip.read','starclip.draft','starclip.start','starclip.agents','starclip.workflows','starclip.sales','starclip.artifacts','starclip.tools'];
 export function createRemoteController({engine,salesPipeline=null,now=Date.now,isPaired}){
  if(!engine||!isPaired)throw Error('Engine and pairing verifier required');
@@ -15,13 +18,23 @@ export function createRemoteController({engine,salesPipeline=null,now=Date.now,i
  function review(taskId){
   if(!idOk(taskId))throw fail('Invalid task ID');
   const t=engine.getTask(taskId);
+  if(t.stepKey||Array.isArray(t.dependsOnIds)&&t.dependsOnIds.length)throw fail('Graph workflow steps require an exact owner-dashboard graph review.',409);
   if(t.status!=='backlog'||t.kind!=='task'||t.scheduleId||t.councilId||t.recoveredFrom||(!t.workflowId&&(t.projectId||t.dependsOn)))throw fail('Only independent backlog missions or agreed workflow steps are eligible for this remote lane',409);
   const a=engine.getState({forumSummary:true}).agents.find(x=>x.id===t.agentId);
   if(!a||!['openrouter','mock'].includes(a.harness)||a.paused)throw fail('Eligible unpaused text-only agent required',409);
   let prior=null;if(t.dependsOn){const d=engine.getTask(t.dependsOn);if(!t.workflowId||d.workflowId!==t.workflowId||d.status!=='done'||d.projectId!==t.projectId)throw fail('Complete and review the previous workflow step first',409);prior={id:d.id,title:d.title,status:d.status,result:String(d.result??'').slice(0,6000),resultHash:hash(String(d.result??'')),updatedAt:d.updatedAt};}
-  const task=pick(t,['id','title','description','agentId','kind','priority','projectId','workflowId','dependsOn','dueDate','createdAt','updatedAt']);
-  const agent=pick(a,['id','name','role','description','model','harness','systemPrompt','memory','division','paused']);
-  const record={task,agent,prior};
+  // Bind the private review to the engine's exact current execution context.
+  // Preserve only an opaque digest: scoped project/mission knowledge must not
+  // be disclosed raw to the connector, and a changed approval context must
+  // never authorize a newly fingerprinted provider submission.
+  let contextDigest=null;
+  if(typeof engine.remoteReviewContextDigest==='function'){
+   contextDigest=engine.remoteReviewContextDigest(taskId);
+   if(typeof contextDigest!=='string'||!/^[a-f0-9]{64}$/.test(contextDigest))throw fail('Exact execution review context unavailable; use the owner dashboard.',409);
+  }else if(t.projectId||engine.getFleet()?.instance?.missionControl===true)throw fail('Exact execution review context unavailable; use the owner dashboard.',409);
+  const task=pick(t,['id','title','description','agentId','kind','priority','projectId','workflowId','dependsOn','dueDate','deadlineAt','createdAt','updatedAt']);
+  const agent=pick(a,['id','name','role','description','model','harness','systemPrompt','memory','division','paused','skillIds']);
+  const record={task,agent,prior,contextDigest};
   return {...record,reviewDigest:hash(JSON.stringify(record))};
  }
  function grantReviewedTask({taskId,reviewDigest,clientId}={}){
@@ -106,13 +119,23 @@ export function createRemoteController({engine,salesPipeline=null,now=Date.now,i
   const clientId='mcp-workflow:'+hash(auth.clientId+'\0'+args.requestId);
   const workflow=engine.createWorkflow({title:args.title.trim(),projectId,steps,clientId,confirmed:true,dispatch:false});
   const tasks=workflow.taskIds.map(id=>engine.getTask(id));
-  if(workflow.title!==args.title.trim()||workflow.projectId!==projectId||tasks.length!==steps.length||tasks.some((t,i)=>Object.keys(steps[i]).some(k=>t[k]!==steps[i][k])))throw fail('Request ID already refers to a different workflow',409);
-  return {workflow,tasks:tasks.map(taskView),dispatch:false,startRequiresOwnerReview:true};
+  if(workflow.graph===true||workflow.title!==args.title.trim()||workflow.projectId!==projectId||tasks.length!==steps.length||tasks.some((t,i)=>Object.keys(steps[i]).some(k=>t[k]!==steps[i][k])))throw fail('Request ID already refers to a different workflow',409);
+  return {workflow:workflowView(workflow),tasks:tasks.map(taskView),dispatch:false,startRequiresOwnerReview:true};
  }
+ function graphWorkflowDraft(args,auth){
+  checkedScope(auth,'starclip.workflows');if(!exact(args,['title','projectId','steps','requestId'])||!stringOk(args.title,160)||!idOk(args.requestId)||args.projectId!=null&&!idOk(args.projectId)||!Array.isArray(args.steps)||args.steps.length<1||args.steps.length>12)throw fail('Invalid graph workflow draft');
+  const fleet=engine.getFleet();if(fleet.instance?.workflowGraphs!==true)throw fail('Graph workflows unavailable',409);const projectId=args.projectId??null;if(projectId&&!fleet.projects.some(p=>p.id===projectId&&!p.archived))throw fail('Select an active project',409);
+  const steps=args.steps.map(s=>{if(!exact(s,['key','title','description','agentId','priority','dependsOn','when','join'])||!idOk(s.key)||!stringOk(s.title,160)||!stringOk(s.description,12000)||!idOk(s.agentId)||!['low','normal','high','urgent'].includes(s.priority??'normal')||!Array.isArray(s.dependsOn)||s.dependsOn.length>11||s.dependsOn.some(x=>!idOk(x))||s.when!=null&&(!exact(s.when,['step','status'])||!idOk(s.when.step)||!['done','failed'].includes(s.when.status))||!['all','selected'].includes(s.join??'all'))throw fail('Invalid graph step');if(!fleet.agents.some(a=>a.id===s.agentId&&!a.paused&&['openrouter','mock'].includes(a.harness)))throw fail('Graph requires unpaused text-only agents',409);return {...s,title:s.title.trim(),description:s.description.trim(),priority:s.priority??'normal',join:s.join??'all'}});
+  const clientId='mcp-graph:'+hash(auth.clientId+'\0'+args.requestId),workflow=engine.createWorkflow({title:args.title.trim(),projectId,steps,graph:true,clientId,confirmed:true,dispatch:false});
+  const tasks=workflow.taskIds.map(id=>engine.getTask(id)),keys=new Map(tasks.map(t=>[t.stepKey,t.id]));
+  if(workflow.graph!==true||workflow.title!==args.title.trim()||workflow.projectId!==projectId||tasks.length!==steps.length||tasks.some((t,i)=>{const s=steps[i];return t.stepKey!==s.key||t.title!==s.title||t.description!==s.description||t.agentId!==s.agentId||t.priority!==s.priority||t.join!==s.join||JSON.stringify(t.dependsOnIds??[])!==JSON.stringify(s.dependsOn.map(x=>keys.get(x)))||JSON.stringify(t.when??null)!==JSON.stringify(s.when?{stepId:keys.get(s.when.step),status:s.when.status}:null)}))throw fail('Request ID already refers to a different graph workflow',409);
+  return {workflow:workflowView(workflow),tasks:tasks.map(taskView),dispatch:false,startRequiresOwnerReview:true};
+ }
+ function operationsOverview(args,auth){checkedScope(auth,'starclip.read');if(!exact(args,[]))throw fail('Invalid operations request');const fleet=engine.getFleet(),idx=engine.managementIndex();return {instance:fleet.instance,totals:fleet.totals,budget:fleet.budget,workflows:idx.workflows.map(w=>({id:w.id,title:w.title,taskIds:w.taskIds,graph:w.graph??false})),attention:idx.tasks.filter(t=>['needs_review','failed'].includes(t.status)||t.queueReason).slice(0,50).map(t=>pick(t,['id','title','status','queueReason','agentId','workflowId','workerActive','billingUncertain','resultDisposition'])),privateRecordsExcluded:true};}
  function listWorkflows(args,auth){
   checkedScope(auth,'starclip.read');if(!exact(args,['offset','limit'])||!Number.isSafeInteger(args.offset??0)||(args.offset??0)<0||!Number.isSafeInteger(args.limit??20)||(args.limit??20)<1||(args.limit??20)>50)throw fail('Invalid pagination');
   const v=engine.managementIndex(),offset=args.offset??0,limit=args.limit??20,byId=new Map(v.tasks.map(t=>[t.id,t]));
-  return {workflows:v.workflows.slice(offset,offset+limit).map(w=>({...w,tasks:w.taskIds.map(id=>byId.get(id))})),projects:v.projects,nextOffset:offset+limit<v.workflows.length?offset+limit:null};
+  return {workflows:v.workflows.slice(offset,offset+limit).map(w=>({...workflowView(w),tasks:w.taskIds.map(id=>byId.get(id))})),projects:v.projects,nextOffset:offset+limit<v.workflows.length?offset+limit:null};
  }
  const councilFields=['id','title','description','agentAId','agentBId','rounds','summarizerId','projectId','sourceTaskId','taskIds','createdAt','stoppedAt','status'];
  function councilDraft(args,auth){
@@ -181,5 +204,5 @@ export function createRemoteController({engine,salesPipeline=null,now=Date.now,i
  function skillsList(args,auth){
   checkedScope(auth,'starclip.agents');if(!exact(args,[]))throw fail('Invalid skill list query');return {skills:engine.listSkills({publicOnly:false})};
  }
- return {toolRequests,claimTool,completeTool,skillsList,salesList,salesCreate,salesTransition,websiteBuild,textExport,fleet,status,draft,start,createAgent,updateAgent,pauseAgent,workflowDraft,listWorkflows,councilDraft,listCouncils,listTasks,prepareReview:review,grantReviewedTask,revokeAll};
+ return {toolRequests,claimTool,completeTool,skillsList,salesList,salesCreate,salesTransition,websiteBuild,textExport,fleet,status,draft,start,createAgent,updateAgent,pauseAgent,workflowDraft,graphWorkflowDraft,operationsOverview,listWorkflows,councilDraft,listCouncils,listTasks,prepareReview:review,grantReviewedTask,revokeAll};
 }

@@ -74,7 +74,7 @@ test('SDK discovery, private pairing, PKCE, resource, scopes and real engine lif
  assert.equal((await x.rpc('tools/list',{},key,{origin:'https://evil.example'})).status,403);
  assert.equal((await x.rpc('tools/list',{},key,{host:'evil.example'})).status,421);
  const init=await x.rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}},key);assert.equal(init.status,200);assert.equal((await init.json()).result.serverInfo.name,'starclip-private');
- const list=(await (await x.rpc('tools/list',{},key)).json()).result.tools;assert.deepEqual(list.map(y=>y.name).sort(),['agent_create','agent_pause','agent_update','council_create_draft','council_list','fleet_list','task_create_draft','task_list','task_start_reviewed','task_status','workflow_create_draft','workflow_list']);
+ const list=(await (await x.rpc('tools/list',{},key)).json()).result.tools;assert.deepEqual(list.map(y=>y.name).sort(),['agent_create','agent_pause','agent_update','council_create_draft','council_list','fleet_list','operations_overview','task_create_draft','task_list','task_start_reviewed','task_status','workflow_create_draft','workflow_create_graph_draft','workflow_list']);
  const f=await x.call('fleet_list',{},key);assert(f.structuredContent.agents.length);
  const args={title:'MCP fixture task',description:'Fixture only; no external side effects',agentId:'minion',requestId:'one'};
  const draft=await x.call('task_create_draft',args,key);assert.equal(draft.structuredContent.task.status,'backlog');
@@ -282,4 +282,96 @@ test('remote council drafts are paginated, validated, idempotent, and never disp
   assert.equal((await x.call('task_start_reviewed',{taskId:tid,reviewDigest:'a'.repeat(64)},key)).isError,true);
  }
  assert.equal(runs,0);assert.equal(x.engine.getState().budget.spentMicros,0);
+});
+
+test('real MCP graph draft scope, exact replay, owner-only reviewed launch and private operations projection',async t=>{
+ let calls=0;
+ const x=await setup(t,{ownerApi:true,mockRunner:async()=>{calls++;return {text:'graph fixture only',costMicros:0}}});
+ const project=x.engine.createProject({name:'Graph project',description:'Owner-managed fixture',knowledge:'OWNER_PRIVATE_PROJECT_KNOWLEDGE_SENTINEL'});
+ x.engine.mutateProjectIntelligence('memory',{confirmed:true,projectId:project.id,title:'PRIVATE_MEMORY_TITLE_SENTINEL',text:'PRIVATE_MEMORY_BODY_SENTINEL mobile quality checklist',kind:'lesson',tags:['qa'],source:{type:'owner'},allowPrompt:false});
+ const args={title:'Reviewed fan-out',projectId:project.id,requestId:'graph-native-1',steps:[
+  {key:'left',title:'Graph root left',description:'Independent fixture left',agentId:'minion',dependsOn:[]},
+  {key:'right',title:'Graph root right',description:'Independent fixture right',agentId:'boss',dependsOn:[]},
+  {key:'join',title:'Graph join',description:'Join both fixture prerequisites',agentId:'expert',dependsOn:['left','right'],join:'all'}
+ ]};
+ const reader=await x.pair(['starclip.read']);
+ const denied=await x.call('workflow_create_graph_draft',args,reader.access_token);
+ assert.equal(denied.isError,true);assert.equal(x.engine.getState().workflows.length,0);assert.equal(calls,0);
+ const visible=await x.call('operations_overview',{},reader.access_token);
+ assert.equal(visible.isError,undefined);assert.equal(visible.structuredContent.privateRecordsExcluded,true);
+ assert(!JSON.stringify(visible).includes('OWNER_PRIVATE_PROJECT_KNOWLEDGE_SENTINEL'));
+ assert(!JSON.stringify(visible).includes('PRIVATE_MEMORY_TITLE_SENTINEL'));
+ assert(!JSON.stringify(visible).includes('PRIVATE_MEMORY_BODY_SENTINEL'));
+ assert.equal((await x.call('operations_overview',{includePrivate:true},reader.access_token)).isError,true);
+ const mgr=await x.pair(['starclip.read','starclip.workflows','starclip.start']),key=mgr.access_token;
+ const created=await x.call('workflow_create_graph_draft',args,key);
+ assert.equal(created.isError,undefined,JSON.stringify(created));const result=created.structuredContent,w=result.workflow,ids=result.tasks.map(t=>t.id);
+ assert.equal(w.graph,true);assert.deepEqual(w.graphSteps.map(s=>s.key),['left','right','join']);
+ assert.deepEqual(w.graphSteps[2].dependsOn,['left','right']);assert.equal(result.dispatch,false);assert.equal(result.startRequiresOwnerReview,true);
+ assert(ids.every(id=>x.engine.getTask(id).status==='backlog'));assert.equal(calls,0);
+ assert.deepEqual(result.tasks[2].dependsOnIds,ids.slice(0,2));
+ const replay=await x.call('workflow_create_graph_draft',args,key);assert.deepEqual(replay.structuredContent.tasks.map(t=>t.id),ids);
+ for(const edit of [
+  {...args,title:'Changed graph'},
+  {...args,steps:args.steps.map((s,i)=>i===2?{...s,dependsOn:['right']}:s)},
+  {...args,steps:args.steps.map((s,i)=>i===2?{...s,dependsOn:['right','left']}:s)},
+  {...args,steps:args.steps.map((s,i)=>i===0?{...s,description:'Changed brief'}:s)},
+  {...args,steps:args.steps.map((s,i)=>i===2?{...s,when:{step:'left',status:'done'}}:s)}
+ ])assert.equal((await x.call('workflow_create_graph_draft',edit,key)).isError,true);
+ assert.equal(x.engine.getState().workflows.length,1);assert.equal(calls,0);
+ const ops=await x.call('operations_overview',{},key);
+ assert.equal(ops.structuredContent.privateRecordsExcluded,true);assert.deepEqual(ops.structuredContent.workflows.map(y=>y.id),[w.id]);
+ assert.equal(ops.structuredContent.workflows[0].graph,true);assert.equal(ops.structuredContent.totals.backlog,3);assert.equal(ops.structuredContent.budget.spentMicros,0);
+ assert(!JSON.stringify(ops).includes('PRIVATE_MEMORY_'));assert(!JSON.stringify(ops).includes('OWNER_PRIVATE_PROJECT_KNOWLEDGE_SENTINEL'));
+ for(const id of ids){
+  assert.equal((await x.call('task_status',{taskId:id},key)).structuredContent.reviewDigest,null);
+  assert.throws(()=>x.conn.local.prepareReview(id),/graph review/i);
+  assert.throws(()=>x.conn.local.grantReviewedTask({taskId:id,reviewDigest:'a'.repeat(64),clientId:mgr.client}),/graph review/i);
+  assert.equal((await x.call('task_start_reviewed',{taskId:id,reviewDigest:'a'.repeat(64)},key)).isError,true);
+ }
+ assert.equal(calls,0);assert(ids.every(id=>x.engine.getTask(id).status==='backlog'));
+ const route='/api/workflows/'+w.id,reviewResponse=await x.ownerApi(route+'/review');assert.equal(reviewResponse.status,200);const review=await reviewResponse.json();
+ assert.equal(review.graph,true);assert.equal(review.remainingSteps,3);assert.deepEqual(review.graphSteps.map(s=>s.key),['left','right','join']);
+ assert.equal((await x.ownerApi(route+'/start',{confirmed:true,reviewDigest:'b'.repeat(64)})).status,409);assert.equal(calls,0);
+ assert.equal((await x.ownerApi(route+'/start',{confirmed:true,reviewDigest:review.reviewDigest})).status,200);
+ for(let i=0;i<100&&!ids.every(id=>x.engine.getTask(id).status==='done');i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(calls,3);assert(ids.every(id=>x.engine.getTask(id).status==='done'));assert.equal(x.engine.getState().budget.spentMicros,0);
+});
+
+test('owner-only independent panel metadata is excluded from remote workflow-list and operations projections',async t=>{
+ const x=await setup(t);
+ const panel=x.engine.createIndependentCouncilPanel({title:'Owner panel',description:'OWNER_PANEL_PRIVATE_BRIEF_SENTINEL',advisorIds:['expert','balanced'],chairId:null,projectId:null,clientId:'private-panel',evidenceRefs:['OWNER_PANEL_EVIDENCE_SENTINEL'],confirmed:true});
+ const reader=await x.pair(['starclip.read']);
+ const ops=(await x.call('operations_overview',{},reader.access_token)).structuredContent;
+ const list=(await x.call('workflow_list',{},reader.access_token)).structuredContent;
+ assert.equal(list.workflows.length,1);assert.equal(list.workflows[0].graph,true);
+ assert.equal(Object.hasOwn(list.workflows[0],'panel'),false);
+ for(const obj of [ops,list]){
+  const raw=JSON.stringify(obj);assert(!raw.includes('OWNER_PANEL_PRIVATE_BRIEF_SENTINEL'));assert(!raw.includes('OWNER_PANEL_EVIDENCE_SENTINEL'));
+ }
+});
+
+test('remote grant binds exact native project memory and mission-plan context without exposing raw values',async t=>{
+ let calls=0;const x=await setup(t,{mockRunner:async()=>{calls++;return {text:'context fixture only',costMicros:0}}});
+ const p=x.engine.createProject({name:'Review context fixture',description:'Fixture'});
+ const mgr=await x.pair(['starclip.read','starclip.workflows','starclip.start']),key=mgr.access_token;
+ const args={title:'Scoped linear review',projectId:p.id,requestId:'review-context-native',steps:[{title:'Context mission',description:'Review current scoped facts',agentId:'minion'}]};
+ const w=(await x.call('workflow_create_draft',args,key)).structuredContent.workflow,id=w.taskIds[0];
+ const first=x.conn.local.prepareReview(id);assert.match(first.contextDigest,/^[a-f0-9]{64}$/);
+ x.conn.local.grantReviewedTask({taskId:id,reviewDigest:first.reviewDigest,clientId:mgr.client});
+ x.engine.mutateProjectIntelligence('memory',{confirmed:true,projectId:p.id,title:'PRIVATE_CONTEXT_TITLE_SENTINEL',text:'PRIVATE_CONTEXT_BODY_SENTINEL changed scoped memory',kind:'lesson',tags:['review'],source:{type:'owner'},allowPrompt:true});
+ const second=x.conn.local.prepareReview(id);assert.notEqual(second.reviewDigest,first.reviewDigest);assert.notEqual(second.contextDigest,first.contextDigest);assert(!JSON.stringify(second).includes('PRIVATE_CONTEXT_'));
+ assert.equal((await x.call('task_start_reviewed',{taskId:id,reviewDigest:first.reviewDigest},key)).isError,true);
+ assert.equal((await x.call('task_start_reviewed',{taskId:id,reviewDigest:first.reviewDigest},key)).isError,true);
+ assert.equal(x.engine.getTask(id).status,'backlog');assert.equal(calls,0);
+ x.conn.local.grantReviewedTask({taskId:id,reviewDigest:second.reviewDigest,clientId:mgr.client});
+ x.engine.createMissionPlan({taskId:id,title:'PRIVATE_MISSION_SENTINEL',goal:'Verify bounded accepted result',requirements:[{id:'exact',text:'Require actual acceptance evidence'}],nextAction:'Owner review exact scope',confirmed:true});
+ const third=x.conn.local.prepareReview(id);assert.notEqual(third.reviewDigest,second.reviewDigest);assert(!JSON.stringify(third).includes('PRIVATE_MISSION_SENTINEL'));
+ assert.equal((await x.call('task_start_reviewed',{taskId:id,reviewDigest:second.reviewDigest},key)).isError,true);assert.equal(x.engine.getTask(id).status,'backlog');assert.equal(calls,0);
+ const remote=(await x.call('task_status',{taskId:id},key)).structuredContent;
+ assert.equal(remote.reviewDigest,third.reviewDigest);assert(!JSON.stringify(remote).includes('PRIVATE_CONTEXT_'));assert(!JSON.stringify(remote).includes('PRIVATE_MISSION_SENTINEL'));
+ x.conn.local.grantReviewedTask({taskId:id,reviewDigest:third.reviewDigest,clientId:mgr.client});
+ const start=await x.call('task_start_reviewed',{taskId:id,reviewDigest:third.reviewDigest},key);assert.equal(start.structuredContent?.ownerReviewConsumed,true);
+ for(let i=0;i<50&&x.engine.getTask(id).status!=='done';i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(x.engine.getTask(id).status,'done');assert.equal(calls,1);assert.equal(x.engine.getState().budget.spentMicros,0);
 });

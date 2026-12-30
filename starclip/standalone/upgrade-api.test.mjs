@@ -26,7 +26,7 @@ test('authenticated project and draft workflow endpoints enforce CSRF and allowl
  r=await post('/api/workflows',{...workflow,dispatch:true});assert.equal(r.status,400);
  r=await post('/api/workflows',workflow);assert.equal(r.status,201);assert.deepEqual(calls[3].steps,[{title:'Plan',description:'brief',agentId:'a',priority:'normal'}]);assert.equal((await r.json()).workflow.id,'w');
  assert.equal((await get('/api/diagnostics',false)).status,401);
- r=await get('/api/diagnostics');assert.equal(r.status,200);const d=await r.json();assert.equal(d.version,'1.2.0');assert.equal(d.mode,'disabled');assert.equal(d.counts.tasks,1);assert.ok(d.checks.some(x=>x.status==='attention'));assert.ok(!JSON.stringify(d).includes('result'));
+ r=await get('/api/diagnostics');assert.equal(r.status,200);const d=await r.json();assert.equal(d.version,'1.3.0');assert.equal(d.mode,'disabled');assert.equal(d.counts.tasks,1);assert.ok(d.checks.some(x=>x.status==='attention'));assert.ok(!JSON.stringify(d).includes('result'));
 }));
 
 test('global dispatch hold is authenticated and explicitly boolean',async()=>withServer(async({get,post})=>{

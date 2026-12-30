@@ -54,6 +54,26 @@
       "visibility": "public",
       "file": "business-contact-verification.md",
       "sha256": "89c00eed2e208afb7967ca3ba348b4314fc1099535d399ae6f2f37ea33adf02b"
+    },
+    {
+      "id": "public-citation-evidence",
+      "title": "Public research citation evidence",
+      "description": "Public research citation evidence — native StarClip advisory practice",
+      "file": "public-citation-evidence.md",
+      "roles": [
+        "lead scout",
+        "market intelligence",
+        "prospect verifier"
+      ],
+      "keywords": [
+        "research",
+        "citation",
+        "source",
+        "verification",
+        "evidence"
+      ],
+      "visibility": "public",
+      "sha256": "da58469ad28321f1b28844ecadc106adfd187ede992808b28258e9f04bb74416"
     }
   ]
 }

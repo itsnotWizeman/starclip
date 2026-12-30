@@ -56,7 +56,7 @@ export function createStarClipConnector({engine,salesPipeline=null,publicOrigin,
   if(now()-windowStart>=60000){windowStart=now();requests=0}
   if(requests>=60||active>=4)return res.status(429).end();
   requests++;active++;res.once('close',()=>{active--});
-  const server=new McpServer({name:'starclip-private',version:'1.2.0'});
+  const server=new McpServer({name:'starclip-private',version:'1.3.0'});
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   const add=(name,description,inputSchema,handler,annotations)=>server.registerTool(name,{description,inputSchema,annotations},async args=>{
    try{const latestAuth=pair.authenticateNow(req.auth.token);const result=handler(args,latestAuth);return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result}}
@@ -71,6 +71,10 @@ export function createStarClipConnector({engine,salesPipeline=null,publicOrigin,
   add('agent_update','Configure an existing settled OpenRouter text agent; no schedule or dispatch changes. Agent changes invalidate prior reviews.',z.object({...agentProfile,name:agentProfile.name.optional(),role:agentProfile.role.optional(),model:agentProfile.model.optional(),agentId:safeId}).strict(),controller.updateAgent,{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false});
   add('agent_pause','Pause or unpause a settled text agent without dispatching missions.',z.object({agentId:safeId,paused:z.boolean()}).strict(),controller.pauseAgent,{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false});
   add('workflow_create_draft','Create an owner-agreed ordered workflow of 1–6 linked task drafts. No dispatch; each step requires a reviewed start after its predecessor completes.',z.object({title:z.string().min(1).max(160),projectId:safeId.optional(),requestId:safeId,steps:z.array(z.object({title:z.string().min(1).max(160),description:z.string().min(1).max(12000),agentId:safeId,priority:z.enum(['low','normal','high','urgent']).optional()}).strict()).min(1).max(6)}).strict(),controller.workflowDraft,{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false});
+  if(typeof engine.listMissionPlans==='function'){
+   add('operations_overview','Read actual fleet, workflow status, budget and attention queue. No private memory or model dispatch.',z.object({}).strict(),controller.operationsOverview,{readOnlyHint:true});
+   add('workflow_create_graph_draft','Create an owner-agreed graph workflow draft with bounded fan-out/fan-in and conditional steps. No dispatch; owner reviews exact graph in dashboard.',z.object({title:z.string().min(1).max(160),projectId:safeId.optional(),requestId:safeId,steps:z.array(z.object({key:safeId,title:z.string().min(1).max(160),description:z.string().min(1).max(12000),agentId:safeId,priority:z.enum(['low','normal','high','urgent']).optional(),dependsOn:z.array(safeId).max(11),when:z.object({step:safeId,status:z.enum(['done','failed'])}).strict().optional(),join:z.enum(['all','selected']).optional()}).strict()).min(1).max(12)}).strict(),controller.graphWorkflowDraft,{readOnlyHint:false,openWorldHint:false,idempotentHint:true});
+  }
   const page={offset:z.number().int().min(0).optional(),limit:z.number().int().min(1).max(50).optional()};
   if(salesPipeline){
    const digest=z.string().regex(/^[a-f0-9]{64}$/);

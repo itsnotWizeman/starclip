@@ -12,17 +12,17 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const HERE=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(crypto.scrypt);
 const safeId=/^[a-zA-Z0-9_-]{1,100}$/;
-const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.2.0';
+const MAX_BODY=64*1024,SESSION_MS=12*60*60*1000,VERSION='1.3.0';
 function fail(statusCode,message){return Object.assign(new Error(message),{statusCode})}
 function token(){return crypto.randomBytes(32).toString('hex')}
 function equal(a,b){return typeof a==='string'&&typeof b==='string'&&/^[a-f0-9]{64}$/.test(a)&&/^[a-f0-9]{64}$/.test(b)&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b))}
 function stateRevision(state){return crypto.createHash('sha256').update(JSON.stringify(state)).digest('hex')}
 function select(data,keys){return Object.fromEntries(keys.filter(k=>Object.hasOwn(data,k)).map(k=>[k,data[k]]))}
-async function jsonBody(req){
+async function jsonBody(req,max=MAX_BODY){
  if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw fail(415,'Expected application/json');
- if(Number(req.headers['content-length'])>MAX_BODY){req.resume();throw fail(413,'Request too large')}
+ if(Number(req.headers['content-length'])>max){req.resume();throw fail(413,'Request too large')}
  let chunks=[],len=0;
- for await(const part of req){len+=part.length;if(len>MAX_BODY){req.resume();throw fail(413,'Request too large')}chunks.push(part)}
+ for await(const part of req){len+=part.length;if(len>max){req.resume();throw fail(413,'Request too large')}chunks.push(part)}
  let value;try{value=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{throw fail(400,'Invalid JSON')}
  if(!value||typeof value!=='object'||Array.isArray(value))throw fail(400,'Expected JSON object');
  return value;
@@ -31,7 +31,7 @@ function cookieId(cookie=''){let parts=cookie.split(';');let c=parts.find(x=>x.t
 function cookie(id,maxAge){return 'starclip_session='+id+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+maxAge}
 function headers(res){res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');res.setHeader('Cross-Origin-Resource-Policy','same-origin')}
 function send(res,status,obj){res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify(obj))}
-function cleanError(e){const status=Number(e.statusCode);return Number.isInteger(status)&&status>=400&&status<500?[status,String(e.message).slice(0,350)]:[500,'Internal server error. Check server logs.']}
+function cleanError(e){const status=Number(e.statusCode);if(status===503&&new Set(['Local PDF text extraction unavailable (pdftotext is not installed).','Local PDF extractor cannot start.','Local PDF extractor unavailable.']).has(String(e.message)))return [503,String(e.message)];return Number.isInteger(status)&&status>=400&&status<500?[status,String(e.message).slice(0,350)]:[500,'Internal server error. Check server logs.']}
 function acceptHost(req,port){return ['127.0.0.1:'+port,'localhost:'+port,'[::1]:'+port].includes(String(req.headers.host||'').toLowerCase())}
 function originOkay(req){return req.headers.origin==='http://'+String(req.headers.host).toLowerCase()&&(!req.headers['sec-fetch-site']||['same-origin','none'].includes(req.headers['sec-fetch-site']))}
 function validWorkspacePath(p){return typeof p==='string'&&p.length<=1000&&p.split('/').every(s=>s&&s!=='.'&&s!=='..'&&!s.startsWith('.')&&!/[\\\x00-\x1f]/.test(s))}
@@ -71,7 +71,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
  else{if(typeof password!=='string'||password.length<12||password.length>1024)throw Error('Admin password must be 12–1024 characters');salt=crypto.randomBytes(16);verifier=crypto.scryptSync(password,salt,32);password=null}
 
  let sales=salesPipeline;const getSales=()=>sales??=createSalesPipeline({dataDir,now});
- const sessions=new Map(),stationAssets=new Map();let failed=0,windowStarted=now(),checking=0;
+ const sessions=new Map(),stationAssets=new Map();let failed=0,windowStarted=now(),checking=0,documentAnalysisActive=0;
  const taskKeys=['title','description','agentId','kind','clientId','priority','dispatch','dependsOn','projectId','dueDate'];
  const draftKeys=['title','description','agentId','priority','dependsOn','projectId','dueDate'];
  const projectKeys=['name','description','knowledge'];
@@ -121,7 +121,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
    if(req.method==='POST'&&!equal(req.headers['x-csrf-token'],session.csrf))throw fail(403,'Invalid request token');
    let requestBody;
    if(req.method==='POST'){
-    requestBody=await jsonBody(req);
+    requestBody=await jsonBody(req,p==='/api/documents/analyze'?1500*1024:MAX_BODY);
     if(sessions.get(id)!==session||session.expires<=now())throw fail(401,'Session expired or revoked.');
     // Check the exact state reviewed by a browser before executing a synchronous mutation.
     // Revisions are optional for older clients; never implicitly replay a rejected write.
@@ -190,6 +190,31 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
     if(toolPath[2]==='claim')return send(res,200,engine.claimToolRequest(toolPath[1],{expectedDigest:requestBody.expectedDigest,actor:'owner'}));
     return send(res,200,{task:engine.completeToolRequest(toolPath[1],{...select(requestBody,['expectedDigest','claimId','result']),actor:'owner'})});
    }
+   // Native owner-only mission planning, project intelligence, tool hub and pacing policy.
+   if(req.method==='POST'&&p==='/api/research/compile'){if(requestBody.confirmed!==true)throw fail(400,'Confirm exact private citation compilation.');const {compileResearchEvidence}=await import('./research-evidence.mjs');return send(res,200,{evidence:compileResearchEvidence(select(requestBody,['nodes']))});}
+   if(req.method==='POST'&&p==='/api/council-panels')return send(res,201,engine.createIndependentCouncilPanel(select(requestBody,['title','description','advisorIds','chairId','projectId','clientId','evidenceRefs','confirmed'])));
+   const councilPanelPath=p.match(/^\/api\/council-panels\/([a-zA-Z0-9_-]{1,100})$/);if(req.method==='GET'&&councilPanelPath)return send(res,200,engine.getIndependentCouncilPanel(councilPanelPath[1]));
+   if(req.method==='GET'&&p==='/api/execution-trace'){const opts={};for(const k of ['workflowId','projectId','agentId'])if(url.searchParams.has(k))opts[k]=url.searchParams.get(k);if(url.searchParams.has('limit'))opts.limit=Number(url.searchParams.get('limit'));return send(res,200,engine.executionTrace(opts));}
+   if(req.method==='GET'&&p==='/api/improvement-lab')return send(res,200,engine.listImprovementLab());
+   const improvementPath=p.match(/^\/api\/improvement-lab\/(proposal|evidence|decision)$/);if(req.method==='POST'&&improvementPath){const keys=improvementPath[1]==='proposal'?['confirmed','id','expectedDigest','projectId','targetType','targetId','baselineSummary','proposedChange','acceptanceCases','holdoutCases','source']:improvementPath[1]==='evidence'?['confirmed','id','expectedDigest','caseId','baselineTaskId','candidateTaskId']:['confirmed','id','expectedDigest','status','reason'];return send(res,200,engine.mutateImprovementLab(improvementPath[1],select(requestBody,keys)));}
+   if(req.method==='GET'&&p==='/api/mission-plans')return send(res,200,engine.listMissionPlans());
+   if(req.method==='POST'&&p==='/api/mission-plans')return send(res,201,{plan:engine.createMissionPlan(select(requestBody,['taskId','title','goal','requirements','nextAction','confirmed']))});
+   const missionPath=p.match(/^\/api\/mission-plans\/([a-zA-Z0-9_-]{1,100})\/(amend|checkpoint|evidence|finalize)$/);
+   if(req.method==='POST'&&missionPath){const [,taskId,action]=missionPath;return send(res,200,{plan:engine.mutateMissionPlan(taskId,action,select(requestBody,['expectedDigest','confirmed','goal','title','requirements','nextAction','reason','state','note','requirementId','evidence']))});}
+   if(req.method==='GET'&&p==='/api/project-intelligence')return send(res,200,engine.listProjectIntelligence({projectId:url.searchParams.get('projectId')??undefined}));
+   const intelligencePath=p.match(/^\/api\/project-intelligence\/(team|memory|assign)$/);
+   if(req.method==='POST'&&intelligencePath){const allowed=intelligencePath[1]==='team'?['confirmed','id','expectedDigest','name','description','projectIds','members','archived']:intelligencePath[1]==='memory'?['confirmed','id','expectedDigest','projectId','title','text','kind','tags','source','expiresAt','allowPrompt','archived']:['confirmed','teamId','expectedDigest','taskId','remove'];return send(res,200,engine.mutateProjectIntelligence(intelligencePath[1],select(requestBody,allowed)));}
+   if(req.method==='GET'&&p==='/api/tool-hub'){const {getToolHub}=await import('./tool-hub.mjs');return send(res,200,getToolHub({instance:engine.getFleet().instance,auraConnected:!!connectorLocal?.pairedClient()?.scopes?.includes('starclip.tools')}));}
+   if(req.method==='POST'&&p==='/api/documents/analyze'){
+    if(requestBody.confirmed!==true)throw fail(400,'Confirm this private local document analysis.');
+    if(documentAnalysisActive>=2)throw fail(429,'Two local document analyses already active.');documentAnalysisActive++;try{const {prepareDocumentAnalysis}=await import('./document-workbench.mjs');return send(res,200,{analysis:await prepareDocumentAnalysis(select(requestBody,['filename','content','encoding']))});}finally{documentAnalysisActive--;}
+   }
+   if(req.method==='GET'&&p==='/api/execution-policy')return send(res,200,engine.getExecutionPolicy());
+   if(req.method==='GET'&&p==='/api/execution-policy/review'){const cap=url.searchParams.get('capMicros');return send(res,200,engine.previewExecutionCap({scope:url.searchParams.get('scope'),id:url.searchParams.get('id'),capMicros:cap==='null'?null:cap===null?undefined:Number(cap)}));}
+   if(req.method==='POST'&&p==='/api/execution-policy')return send(res,200,engine.applyExecutionCap(select(requestBody,['scope','id','capMicros','confirmed','reviewDigest'])));
+   const policyTask=p.match(/^\/api\/tasks\/([a-zA-Z0-9_-]{1,100})\/(deadline|recommendation)$/);
+   if(req.method==='POST'&&policyTask?.[2]==='deadline')return send(res,200,{task:engine.setTaskDeadline(policyTask[1],select(requestBody,['confirmed','deadlineAt']))});
+   if(req.method==='GET'&&policyTask?.[2]==='recommendation')return send(res,200,engine.taskRecommendation(policyTask[1],{complexity:url.searchParams.get('complexity')??'standard'}));
    if(req.method==='GET'&&p==='/api/skills')return send(res,200,{skills:engine.listSkills({publicOnly:false})});
    if(req.method==='GET'&&p==='/api/sales'){
     const offset=Number(url.searchParams.get('offset')??0),limit=Number(url.searchParams.get('limit')??100);
@@ -238,8 +263,8 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
     if(typeof engine.createWorkflow!=='function')throw fail(404,'Workflows not available');
     const body=requestBody;
     if(body.dispatch!==undefined&&body.dispatch!==false)throw fail(400,'Workflows create drafts only');
-    if(!Array.isArray(body.steps)||body.steps.length<1||body.steps.length>6||body.steps.some(s=>!s||typeof s!=='object'||Array.isArray(s)))throw fail(400,'Provide 1–6 workflow steps');
-    const data=select(body,['title','projectId','clientId','confirmed']);data.steps=body.steps.map(s=>select(s,['title','description','agentId','priority']));
+    if(!Array.isArray(body.steps)||body.steps.length<1||body.steps.length>(body.graph===true?12:6)||body.steps.some(s=>!s||typeof s!=='object'||Array.isArray(s)))throw fail(400,'Provide 1–6 linear steps or 1–12 graph steps');
+    const data=select(body,['title','projectId','clientId','confirmed','graph']);data.steps=body.steps.map(s=>select(s,body.graph===true?['key','title','description','agentId','priority','dependsOn','when','join']:['title','description','agentId','priority']));
     return send(res,201,{workflow:await engine.createWorkflow(data)});
    }
    if(req.method==='POST'&&p==='/api/logout'){sessions.delete(id);res.setHeader('Set-Cookie',cookie('',0));return send(res,200,{ok:true})}
@@ -301,6 +326,7 @@ export function createStarclipServer({engine,password,passwordRecord,publicDir=p
      const receipt={source};for(const k of ['backend','phase','model','runId','reason','generationId','requestHash','at'])if(typeof doc[k]==='string')receipt[k]=doc[k].slice(0,160);
      if(source==='final'){for(const k of ['success','submitted','providerCompleted'])if(typeof doc[k]==='boolean')receipt[k]=doc[k];for(const k of ['providerStatus','reportedUsd','childExitCode','webSearchRequests','webSourceCount'])if(typeof doc[k]==='number'&&Number.isFinite(doc[k]))receipt[k]=doc[k];}
      else{receipt.submitted=null;receipt.success=null;}
+     if(source==='final'&&doc.providerUsage&&['inputTokens','outputTokens'].every(k=>Number.isSafeInteger(doc.providerUsage[k])&&doc.providerUsage[k]>=0&&doc.providerUsage[k]<=10000000))receipt.providerUsage={inputTokens:doc.providerUsage.inputTokens,outputTokens:doc.providerUsage.outputTokens};
      return send(res,200,{receipt});
     }
     if(action==='website-proposal'){

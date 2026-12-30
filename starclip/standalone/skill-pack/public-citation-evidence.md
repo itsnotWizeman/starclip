@@ -1,0 +1,2 @@
+# Public research citation evidence
+Use public sources only within the exact reviewed question. Record source URLs, titles and short relevant excerpts. Prefer official company registries and original pages. Separate claims from source references; deduplicate equivalent pages while retaining traceable exact URLs. Check that every factual assertion has a matching observed source, and describe uncertainty or contradictions. A citation registry validates references, not factual truth; never fabricate a source, personal contact, external outreach or search result.
