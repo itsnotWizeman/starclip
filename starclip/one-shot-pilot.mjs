@@ -20,7 +20,7 @@ const getKey=async()=>{
  const r=await fetch(official+'/key',{headers:{authorization:'Bearer '+key},redirect:'error',signal:timeout(10000)});
  if(!r.ok)throw Error('OpenRouter key verification failed (HTTP '+r.status+')');
  const {data:d}=await r.json();
- if(!d||typeof d.limit!=='number'||d.limit<=0||d.limit>10||d.limit_reset!==null||d.include_byok_in_limit!==true||d.is_management_key!==false||!Number.isFinite(d.limit_remaining)||d.limit_remaining<0.05)throw Error('Require a non-resetting capped inference key <= $10, including BYOK, with >= $0.05 remaining');
+ if(!d||typeof d.limit!=='number'||d.limit<=0||d.limit>10||d.limit_reset!==null||(d.include_byok_in_limit!==true&&!(process.env.STARCLIP_NO_BYOK_CONFIRMED==='YES'&&d.byok_usage===0))||d.is_management_key!==false||!Number.isFinite(d.limit_remaining)||d.limit_remaining<0.05)throw Error('Key checks failed: '+JSON.stringify({limit:d?.limit,reset:d?.limit_reset,remaining:d?.limit_remaining,management:d?.is_management_key,includesBYOK:d?.include_byok_in_limit,byokUsage:d?.byok_usage}));
  return {limit:d.limit,remaining:d.limit_remaining,usage:Number.isFinite(d.usage)?d.usage:null};
 };
 let before=null,after=null,modelRow={id:model,context_length:32768,pricing:{prompt:'0.0000001',completion:'0.0000004',request:'0'},top_provider:{max_completion_tokens:32}};
